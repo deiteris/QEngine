@@ -163,7 +163,7 @@ models:
 
   # @profile qe-27b-120k cards=1
   qe-27b-120k:
-    # Qwen3.8-27B, 1 card: 4 conversations, DFlash2 drafter, context 121,856 per conversation
+    # Qwen3.8-27B, 1 card: MTP drafts (more context than with the DFlash2 drafter)
     cmd: ${QE_SRV} --model "{{MODEL_27}}" --served-name qe-27b-120k --devices 0
     cmdStop: ${QE_STOP}
     aliases: [qe-27b-low-120k, qe-27b-xhigh-120k, qe-27b-off-120k]
@@ -172,7 +172,10 @@ models:
       - "CUDA_VISIBLE_DEVICES={{GPU1}}"
       - "QE_LIB={{ROOT}}/build/qengine.dll"
       - "QE_MAX_SEQS={{SLOTS_27_1C}}"
-      - "QE_DRAFTER=dflash2"
+      - "QE_KV_ARCHIVE_GB=2"
+      - "QE_PREFIX_GB=1"
+      - "QE_SNAPSHOTS=8"
+      - "QE_DRAFTER=mtp"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-27b-low-120k=low,qe-27b-xhigh-120k=xhigh,qe-27b-off-120k=none"
@@ -192,6 +195,9 @@ models:
       - "CUDA_VISIBLE_DEVICES={{GPU2}}"
       - "QE_LIB={{ROOT}}/build/qengine.dll"
       - "QE_MAX_SEQS={{SLOTS}}"
+      - "QE_KV_ARCHIVE_GB=2"
+      - "QE_PREFIX_GB=1"
+      - "QE_SNAPSHOTS=8"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-27b-2c-low-262k=low,qe-27b-2c-xhigh-262k=xhigh,qe-27b-2c-off-262k=none"
@@ -212,6 +218,9 @@ models:
       - "QE_RESERVE_GB={{Q27_3C_RESERVE}}"
       - "QE_LIB={{ROOT}}/build/qengine.dll"
       - "QE_MAX_SEQS={{SLOTS}}"
+      - "QE_KV_ARCHIVE_GB=2"
+      - "QE_PREFIX_GB=1"
+      - "QE_SNAPSHOTS=8"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-27b-3c-low-262k=low,qe-27b-3c-xhigh-262k=xhigh,qe-27b-3c-off-262k=none"
