@@ -89,14 +89,16 @@ template <class T, class U> inline std::remove_cv_t<T> qe_atomic_add_fetch(T* p,
 #define __atomic_add_fetch(p, v, o) qe_atomic_add_fetch(p, v, o)
 #endif
 
-// ---- files: binary mode always (the CRT default is text mode); O_DIRECT has no CRT flag (ignored)
+// ---- files: binary mode always (the CRT default is text mode); O_DIRECT has no CRT flag: it is a private bit that
+// qe_open() turns into FILE_FLAG_NO_BUFFERING when the volume's sector size is at most 4096 (else a buffered open);
+// qe_win_fd_is_direct() tells which one the descriptor got
 #undef O_RDONLY
 #undef O_WRONLY
 #undef O_RDWR
 #define O_RDONLY (_O_RDONLY | _O_BINARY)
 #define O_WRONLY (_O_WRONLY | _O_BINARY)
 #define O_RDWR (_O_RDWR | _O_BINARY)
-#define O_DIRECT 0
+#define O_DIRECT 0x10000000  // (no _O_ flag of the UCRT uses this bit)
 #define O_CLOEXEC _O_NOINHERIT
 #define O_NOFOLLOW 0
 #define O_NONBLOCK 0
@@ -215,6 +217,7 @@ int qe_unlink(const char* path);  // POSIX unlink: the name goes at once (a hand
 // open() / fopen() with FILE_SHARE_DELETE (CreateFileA + _open_osfhandle): an open reader no longer blocks the rename
 // or unlink of its file (ws3_review #1); flags / modes it does not know go to the CRT as before
 int qe_open(const char* path, int flags, ...);
+int qe_win_fd_is_direct(int fd);  // 1: the descriptor's handle is unbuffered (FILE_NO_INTERMEDIATE_BUFFERING), else 0
 FILE* qe_fopen(const char* path, const char* mode);
 int qe_win_is_link_file(const char* path);  // a reparse point (symlink, WSL link): the safetensors scan skips it
 // [win-pin-cap] DXGI non-local (system memory) budget of the adapter with this LUID (cudaDeviceProp::luid), bytes; 0 unknown

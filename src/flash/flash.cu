@@ -254,6 +254,13 @@ char* pin_host_file(const std::string& path, size_t off, size_t n, const void* s
                             break;
                         }
                         o += r;
+                        // the needed bytes are in: the rest of the 4 KB unit is padding. (A short read ends at the end of
+                        // the file; reading on from there would be misaligned, which an unbuffered Windows handle refuses
+                        // with EINVAL where Linux O_DIRECT returns 0)
+                        if (b + o >= tot) {
+                            if (o < rl) memset(p + b + o, 0, rl - o);
+                            break;
+                        }
                     }
                 }
                 if (e > ve) memset(p + ve, 0, e - ve);

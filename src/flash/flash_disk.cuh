@@ -585,7 +585,7 @@ static bool dt_mkdirs(const std::string& p) {
 static int dt_open(const std::string& p, int flags, bool* direct) {
     int fd = ::open(p.c_str(), flags | O_DIRECT, 0644);
 #ifdef _WIN32
-    *direct = false;  // (the Windows build has no O_DIRECT (qe_win_compat.h): buffered reads, logged by the caller)
+    *direct = fd >= 0 && qe_win_fd_is_direct(fd);  // (qe_open: unbuffered only on a volume with at most 4 KB sectors)
 #else
     *direct = fd >= 0;
 #endif
@@ -957,7 +957,7 @@ void Worker::dt_decide(long long ncold_groups, long long ncold_keys, const std::
             d->wrote ? (why == "none" ? "first start" : ("old one: " + why).c_str()) : "",
             d->direct ? "O_DIRECT" :
 #ifdef _WIN32
-                      "buffered (Windows build: no O_DIRECT)",
+                      "buffered (the volume does not support 4 KB direct I/O)",
 #else
                       "buffered (the filesystem refused O_DIRECT)",
 #endif

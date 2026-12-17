@@ -31,6 +31,18 @@
 
 static HANDLE os_handle(int fd) { return (HANDLE)_get_osfhandle(fd); }
 
+// the volume's I/O alignment of an open handle, as llama.cpp's init_direct_io (llama-mmap.cpp): the largest of the logical
+// and physical sector sizes; 0 when it cannot be read
+static DWORD volume_alignment(HANDLE h) {
+    FILE_STORAGE_INFO info{};
+    if (!GetFileInformationByHandleEx(h, FileStorageInfo, &info, sizeof info)) return 0;
+    DWORD a = info.LogicalBytesPerSector;
+    if (info.PhysicalBytesPerSectorForAtomicity > a) a = info.PhysicalBytesPerSectorForAtomicity;
+    if (info.PhysicalBytesPerSectorForPerformance > a) a = info.PhysicalBytesPerSectorForPerformance;
+    if (info.FileSystemEffectivePhysicalBytesPerSectorForAtomicity > a) a = info.FileSystemEffectivePhysicalBytesPerSectorForAtomicity;
+    return a;
+}
+
 extern "C" {
 
 // ---- aligned host memory: posix_memalign blocks come from _aligned_malloc, so free() must know them
@@ -74,6 +86,8 @@ int qe_open(const char* path, int flags, ...) {
     }
     const int known = _O_RDONLY | _O_WRONLY | _O_RDWR | _O_APPEND | _O_CREAT | _O_TRUNC | _O_EXCL | _O_BINARY | _O_TEXT |
                       _O_NOINHERIT | _O_SEQUENTIAL | _O_RANDOM;
+    const bool want_direct = (flags & O_DIRECT) != 0;
+    flags &= ~O_DIRECT;
     if ((flags & ~known) || (flags & 3) == 3) return _open(path, flags, pmode);
     const int acc = flags & 3;
     const DWORD access = acc == _O_RDONLY ? GENERIC_READ : acc == _O_WRONLY ? GENERIC_WRITE : GENERIC_READ | GENERIC_WRITE;
@@ -87,7 +101,25 @@ int qe_open(const char* path, int flags, ...) {
     if (flags & _O_SEQUENTIAL) attr |= FILE_FLAG_SEQUENTIAL_SCAN;
     if (flags & _O_RANDOM) attr |= FILE_FLAG_RANDOM_ACCESS;
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, (flags & _O_NOINHERIT) ? FALSE : TRUE};
-    HANDLE h = CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa, disp, attr, nullptr);
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (want_direct) {
+        // unbuffered (llama.cpp's FILE_FLAG_NO_BUFFERING): only when the volume's alignment is a power of two <= 4096 (the
+        // engine's transfers are 4096-aligned); otherwise the same file is opened buffered below, so O_DIRECT never fails an open
+        h = CreateFileA(path, access, share, &sa, disp, attr | FILE_FLAG_NO_BUFFERING, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            const DWORD a = volume_alignment(h);
+            if (a == 0 || a > 4096 || (a & (a - 1))) {
+                CloseHandle(h);
+                h = INVALID_HANDLE_VALUE;
+                // (a file this open just created or truncated exists now: the buffered open must not fail on it)
+                if (disp == CREATE_NEW) disp = OPEN_EXISTING;
+                else if (disp == CREATE_ALWAYS) disp = TRUNCATE_EXISTING;
+                else if (disp == OPEN_ALWAYS) disp = OPEN_EXISTING;
+            }
+        }
+    }
+    if (h == INVALID_HANDLE_VALUE) h = CreateFileA(path, access, share, &sa, disp, attr, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD e = GetLastError();
         // (a directory: _open fails with EACCES too; CREATE_NEW on an existing name: EEXIST)
@@ -108,6 +140,23 @@ int qe_open(const char* path, int flags, ...) {
         return -1;
     }
     return fd;
+}
+
+// NtQueryInformationFile(FileModeInformation): the handle's own open mode, so no table of descriptors (numbers are reused)
+int qe_win_fd_is_direct(int fd) {
+    typedef LONG(NTAPI * NtQueryInformationFile_t)(HANDLE, void*, void*, ULONG, ULONG);
+    static const NtQueryInformationFile_t nt = []() {
+        HMODULE m = GetModuleHandleW(L"ntdll.dll");
+        if (!m) m = LoadLibraryW(L"ntdll.dll");
+        return m ? (NtQueryInformationFile_t)GetProcAddress(m, "NtQueryInformationFile") : nullptr;
+    }();
+    if (!nt) return 0;
+    HANDLE h = os_handle(fd);
+    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
+    struct { ULONG_PTR status; ULONG_PTR info; } iosb{};  // (IO_STATUS_BLOCK)
+    ULONG mode = 0;
+    if (nt(h, &iosb, &mode, sizeof mode, 16 /* FileModeInformation */) < 0) return 0;
+    return (mode & 0x00000008 /* FILE_NO_INTERMEDIATE_BUFFERING */) ? 1 : 0;
 }
 FILE* qe_fopen(const char* path, const char* mode) {
     if (!path || !mode) { errno = EINVAL; return nullptr; }
@@ -316,6 +365,10 @@ int qe_win_is_link_file(const char* path) {
 }
 
 // ---- positioned I/O on CRT fds
+// (an unbuffered handle refuses a misaligned offset, length or buffer with ERROR_INVALID_PARAMETER: Linux O_DIRECT's EINVAL)
+static int xfer_errno(DWORD e) {
+    return e == ERROR_INVALID_PARAMETER || e == ERROR_INVALID_USER_BUFFER || e == ERROR_NOACCESS ? EINVAL : EIO;
+}
 ssize_t pread(int fd, void* buf, size_t n, off_t off) {
     HANDLE h = os_handle(fd);
     if (h == INVALID_HANDLE_VALUE) { errno = EBADF; return -1; }
@@ -325,8 +378,9 @@ ssize_t pread(int fd, void* buf, size_t n, off_t off) {
     DWORD got = 0;
     const DWORD want = (DWORD)(n > (1u << 30) ? (1u << 30) : n);
     if (!ReadFile(h, buf, want, &got, &ov)) {
-        if (GetLastError() == ERROR_HANDLE_EOF) return 0;
-        errno = EIO;
+        const DWORD e = GetLastError();
+        if (e == ERROR_HANDLE_EOF) return 0;
+        errno = xfer_errno(e);
         return -1;
     }
     return (ssize_t)got;
@@ -339,16 +393,27 @@ ssize_t pwrite(int fd, const void* buf, size_t n, off_t off) {
     ov.OffsetHigh = (DWORD)((unsigned long long)off >> 32);
     DWORD put = 0;
     const DWORD want = (DWORD)(n > (1u << 30) ? (1u << 30) : n);
-    if (!WriteFile(h, buf, want, &put, &ov)) { errno = EIO; return -1; }
+    if (!WriteFile(h, buf, want, &put, &ov)) { errno = xfer_errno(GetLastError()); return -1; }
     return (ssize_t)put;
 }
 int posix_fadvise(int, off_t, off_t, int) { return 0; }  // no per-range page-cache control on Windows
 int posix_fallocate(int fd, off_t off, off_t len) {
     const long long want = (long long)off + (long long)len;
     if (_filelengthi64(fd) >= want) return 0;
-    return _chsize_s(fd, want) == 0 ? 0 : errno;
+    // (the end of file is set directly: _chsize_s would write zeros through the CRT, unaligned on an unbuffered handle)
+    FILE_END_OF_FILE_INFO eof{};
+    eof.EndOfFile.QuadPart = want;
+    if (SetFileInformationByHandle(os_handle(fd), FileEndOfFileInfo, &eof, sizeof eof)) return 0;
+    return GetLastError() == ERROR_DISK_FULL || GetLastError() == ERROR_HANDLE_DISK_FULL ? ENOSPC : EIO;
 }
-int ftruncate_qe(int fd, off_t len) { return _chsize_s(fd, len) == 0 ? 0 : -1; }
+int ftruncate_qe(int fd, off_t len) {
+    FILE_END_OF_FILE_INFO eof{};
+    eof.EndOfFile.QuadPart = len;
+    if (SetFileInformationByHandle(os_handle(fd), FileEndOfFileInfo, &eof, sizeof eof)) return 0;
+    const DWORD e = GetLastError();
+    errno = e == ERROR_DISK_FULL || e == ERROR_HANDLE_DISK_FULL ? ENOSPC : EIO;
+    return -1;
+}
 int fsync(int fd) { return FlushFileBuffers(os_handle(fd)) ? 0 : -1; }
 int fdatasync(int fd) { return fsync(fd); }
 

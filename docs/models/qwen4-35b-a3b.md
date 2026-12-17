@@ -305,7 +305,7 @@ start-up log says `disk tier on` with the sizes. It works on one card and on two
   (also while idle) and keeps serving; after about 30 s with free RAM again it takes it back, step by step.
 - **Prompts:** a long prompt reads each layer's experts once per prompt (8,192-row prefill batches), so the first
   token of an 8K prompt takes 1.5-2.3 s instead of several seconds.
-- Windows has the same code path, but I have tested the disk tier on Linux only.
+- Windows has the same code path, but I have tested the disk tier on Linux only. Its reads are direct (`FILE_FLAG_NO_BUFFERING`, no file cache) on volumes with sectors of up to 4 KB, else buffered; the start-up line says which.
 - Hosts where everything fits (32 GB and more next to an 8 GB card) never use it. `FLASH_DISK_TIER=0` turns it off
   (then such a host refuses to start as before), `FLASH_DISK_RAM_GB` caps the RAM part.
 

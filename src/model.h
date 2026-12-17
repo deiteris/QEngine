@@ -24,7 +24,10 @@
 #include "kernels/lsa.cuh"
 #include "kernels/dflash.cuh"
 #include "safetensors.h"
-extern LoadDrop g_load_drop27;  // load-time page cache of the layer tensors (model.cpp; Engine sets it up)
+#include "layer_stage.h"
+// layer i's tensor name prefix in model.safetensors (model.cpp's lp, the engine's layer stage)
+inline std::string layer_prefix(int i) { return "model.language_model.layers." + std::to_string(i) + "."; }
+extern LayerStage g_stage27;  // [q27-dio-load] the layer weights, staged for the cards (model.cpp; Engine sets it up)
 
 struct FullAttnLayer {
     W4 qkv, o;

@@ -30,7 +30,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-LoadDrop g_load_drop27;  // load-time page cache of the layer tensors (model.h; set up before the load)
+LayerStage g_stage27;  // [q27-dio-load] the layer weights read with direct I/O for the cards (model.h; set up before the load)
 
 extern std::atomic<bool> g_qe_loaded;
 static double vnow_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -346,26 +346,6 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
         if (!why.empty())
             for (auto& w : workers_) w->lsa_refuse(why);
     }
-    {  // load-time page cache (QE_LOAD_DROP: 1 on, 0 off, unset / auto: auto): a layer's file pages go once every card has
-        // read its slice, so the files do not fill the page cache next to the pins. Auto: only when the host could not keep
-        // the files cached next to what the engine pins (the archive and pinned prefixes as set, else their defaults of
-        // 32 + 8 GiB, + 8 GiB for its buffers): on a large host the files stay cached as before (a restart reads them
-        // from memory)
-        const double GiB = (double)(1ull << 30), files = (double)st_.mapped_bytes(), avail = (double)qe_hostmem::available(true);
-        const double pins = (std::max(0.0, env_double("QE_KV_ARCHIVE_GB", 32.0)) + std::max(0.0, env_double("QE_PREFIX_GB", 8.0)) + 8.0) * GiB;
-        const double need = files + pins + (double)qe_hostmem::margin();
-        const char* v = env_str("QE_LOAD_DROP");
-        const bool forced = v && strcmp(v, "auto") != 0;
-        const bool on = forced ? env_int("QE_LOAD_DROP", 0) != 0 : avail < need;
-        g_load_drop27.begin((int)workers_.size(), on);
-        if (forced)
-            printf("load: model file pages %s (QE_LOAD_DROP=%s)\n", on ? "dropped layer by layer" : "kept in the page cache", v);
-        else
-            printf("load: model file pages %s (auto: MemAvailable %.1f GB %s %.1f GB of files + pinned archive and prefixes + "
-                   "margin; QE_LOAD_DROP=0/1 sets it)\n", on ? "dropped layer by layer" : "kept in the page cache", avail / 1e9,
-                   on ? "<" : ">=", need / 1e9);
-        fflush(stdout);
-    }
     {  // [q27-head4r] the verify head's bf16 rows (mapped pinned host memory, each card its vocabulary shard): every card or
         // none (review M5: a split would mix exact and INT8 values across the shards), and only when MemAvailable holds them
         // with the other pins in flight + 2 GB (review L5); else the INT8 head on every card, one line
@@ -391,9 +371,12 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
             for (auto& w : workers_) w->h4_set(why ? 0 : R);
         }
     }
+    // [q27-dio-load] the layer weights: read with direct I/O into pinned staging buffers by one reader thread, one layer
+    // ahead of the cards (layer_stage.h; no page cache, so no load-time page drop). Pinned after the verify head's
+    // host-memory decision above (the staging is freed right after the load)
+    g_stage27.begin(st_, model_dir + "/model.safetensors", cfg_.layers, (int)workers_.size(), layer_prefix);
     pool_->run([&](int r) { workers_[r]->load(st_, mtp_st_.get(), embed_); });
-    if (g_load_drop27.on()) printf("load: page cache of each layer dropped once loaded (%.1f GB of file ranges)\n", g_load_drop27.dropped() / 1e9), fflush(stdout);
-    g_load_drop27.begin(0, false);
+    g_stage27.end();
     // the load's staging buffers (their room goes to the slots / the pool); QE_VRAM_ADAPT=0: kept, as before (review L3)
     vram_adapt_ = env_int("QE_VRAM_ADAPT", 1) != 0;
     scratch_freed_.assign(workers_.size(), 0);

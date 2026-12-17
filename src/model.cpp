@@ -17,7 +17,7 @@
 
 namespace {
 
-std::string lp(int i) { return "model.language_model.layers." + std::to_string(i) + "."; }
+std::string lp(int i) { return layer_prefix(i); }
 int round_up(int x, int m) { return (x + m - 1) / m * m; }
 
 // Scratch device buffer reused across tensor loads.
@@ -1303,34 +1303,29 @@ void Worker::load(const SafeTensors& st, const SafeTensors* mtp_st, const bf16* 
     const int kd = c_.lin_nk * 128;  // global key dim of in_proj_qkv sections
 
     layers_.resize(c_.layers);
-    if (g_load_drop27.on()) {  // every card reads (a slice of) every layer: its pages go once all cards are past it
-        for (int i = 0; i < c_.layers; i++) g_load_drop27.expect(&st, lp(i));
-    }
-    g_load_drop27.ready();
+    // [q27-dio-load] each layer from its staged copy (layer_stage.h: read with direct I/O into pinned memory, a reader
+    // thread one layer ahead); the cards release a layer once their copies out of it are done
     for (int i = 0; i < c_.layers; i++) {
-        if (i > 0 && g_load_drop27.on()) {  // layer i - 1 read: its copies out of the mapping are done
-            CUDA_CHECK(cudaDeviceSynchronize());  // (plain cudaMemcpy from pageable memory too)
-            g_load_drop27.done(&st, lp(i - 1));
-        }
+        const SafeTensors& sl = g_stage27.wait(i);
         Layer& L = layers_[i];
         const std::string pre = lp(i);
         L.full = c_.is_full[i];
-        L.in_norm = load_bf16(st, pre + "input_layernorm.weight", -1, -1);
-        L.post_norm = load_bf16(st, pre + "post_attention_layernorm.weight", -1, -1);
+        L.in_norm = load_bf16(sl, pre + "input_layernorm.weight", -1, -1);
+        L.post_norm = load_bf16(sl, pre + "post_attention_layernorm.weight", -1, -1);
         if (L.full) {
             const std::string a = pre + "self_attn.";
-            L.fa.qkv = load_w4(st,
+            L.fa.qkv = load_w4(sl,
                                {{a + "q_proj", p_.q_heads.b * 512, p_.q_heads.e * 512},
                                 {a + "k_proj", p_.kv_heads.b * 256, p_.kv_heads.e * 256},
                                 {a + "v_proj", p_.kv_heads.b * 256, p_.kv_heads.e * 256}},
                                -1, -1);
-            L.fa.o = load_w4(st, {{a + "o_proj", 0, H}}, p_.o_heads.b * 256, p_.o_heads.e * 256);
-            L.fa.q_norm = load_bf16(st, a + "q_norm.weight", -1, -1);
-            L.fa.k_norm = load_bf16(st, a + "k_norm.weight", -1, -1);
+            L.fa.o = load_w4(sl, {{a + "o_proj", 0, H}}, p_.o_heads.b * 256, p_.o_heads.e * 256);
+            L.fa.q_norm = load_bf16(sl, a + "q_norm.weight", -1, -1);
+            L.fa.k_norm = load_bf16(sl, a + "k_norm.weight", -1, -1);
             // FP8 KV scales: the checkpoint's, else QE_KV_SCALES (a safetensors file with the same k_scale / v_scale
             // names, e.g. the INT4 checkpoint of the same model: K / V activations are the model's, not the weight
             // format's), else a bf16 cache (half the pool)
-            const SafeTensors* kss = st.has(a + "k_scale") && st.has(a + "v_scale") ? &st : nullptr;
+            const SafeTensors* kss = sl.has(a + "k_scale") && sl.has(a + "v_scale") ? &sl : nullptr;
             if (!kss && kv_scale_file() && kv_scale_file()->has(a + "k_scale") && kv_scale_file()->has(a + "v_scale"))
                 kss = kv_scale_file();
             if (kss) {
@@ -1356,13 +1351,13 @@ void Worker::load(const SafeTensors& st, const SafeTensors* mtp_st, const bf16* 
             const std::string a = pre + "linear_attn.";
             const int kb = p_.k_heads.b * 128, ke = p_.k_heads.e * 128;
             const int vb = p_.v_heads.b * 128, ve = p_.v_heads.e * 128;
-            L.dn.in = load_w4(st,
+            L.dn.in = load_w4(sl,
                               {{a + "in_proj_qkv", kb, ke},
                                {a + "in_proj_qkv", kd + kb, kd + ke},
                                {a + "in_proj_qkv", 2 * kd + vb, 2 * kd + ve},
                                {a + "in_proj_z", vb, ve}},
                               -1, -1);
-            L.dn.ab = load_w16(st,
+            L.dn.ab = load_w16(sl,
                                {{a + "in_proj_b.weight", p_.v_heads.b, p_.v_heads.e},
                                 {a + "in_proj_a.weight", p_.v_heads.b, p_.v_heads.e}},
                                8);
@@ -1372,10 +1367,10 @@ void Worker::load(const SafeTensors& st, const SafeTensors* mtp_st, const bf16* 
                 w16_to_h(L.dn.ab, (uint4*)L.dn.abh.w, stream);
                 CUDA_CHECK(cudaStreamSynchronize(stream));
             }
-            L.dn.out = load_w4(st, {{a + "out_proj", 0, H}}, vb, ve);
+            L.dn.out = load_w4(sl, {{a + "out_proj", 0, H}}, vb, ve);
             // conv weight [10240][1][4] -> local channels in the same q|k|v order
             {
-                const TensorInfo& t = st.get(a + "conv1d.weight");
+                const TensorInfo& t = sl.get(a + "conv1d.weight");
                 bf16* d = (bf16*)dalloc((size_t)dn_ch_ * 4 * 2, true);
                 const int segs[3][2] = {{kb, ke}, {kd + kb, kd + ke}, {2 * kd + vb, 2 * kd + ve}};
                 int off = 0;
@@ -1387,22 +1382,20 @@ void Worker::load(const SafeTensors& st, const SafeTensors* mtp_st, const bf16* 
                 }
                 L.dn.conv_w = d;
             }
-            L.dn.A = load_f32(st, a + "A_log", p_.v_heads.b, p_.v_heads.e, true);
-            L.dn.dt_bias = load_f32(st, a + "dt_bias", p_.v_heads.b, p_.v_heads.e, false);
-            L.dn.norm_w = load_bf16(st, a + "norm.weight", -1, -1);
+            L.dn.A = load_f32(sl, a + "A_log", p_.v_heads.b, p_.v_heads.e, true);
+            L.dn.dt_bias = load_f32(sl, a + "dt_bias", p_.v_heads.b, p_.v_heads.e, false);
+            L.dn.norm_w = load_bf16(sl, a + "norm.weight", -1, -1);
             dn_slot_floats_ = (size_t)dsh_.nv * 128 * 128;
             // lazy state writes of single-row steps (dn_lazy_of): state written every T-th step
             dsh_.lazy_t = env_int("QE_DN_LAZY", 3);
         }
-        L.gate_up = load_w4(st,
+        L.gate_up = load_w4(sl,
                             {{pre + "mlp.gate_proj", p_.inter.b, p_.inter.e},
                              {pre + "mlp.up_proj", p_.inter.b, p_.inter.e}},
                             -1, -1, glu_);
-        L.down = load_w4(st, {{pre + "mlp.down_proj", 0, H}}, p_.inter.b, p_.inter.e);
-    }
-    if (g_load_drop27.on() && c_.layers > 0) {
-        CUDA_CHECK(cudaDeviceSynchronize());
-        g_load_drop27.done(&st, lp(c_.layers - 1));
+        L.down = load_w4(sl, {{pre + "mlp.down_proj", 0, H}}, p_.inter.b, p_.inter.e);
+        CUDA_CHECK(cudaDeviceSynchronize());  // (the copies out of the staging buffer, plain cudaMemcpy too)
+        g_stage27.done(i);
     }
     final_norm_ = load_bf16(st, "model.language_model.norm.weight", -1, -1);
     if (has_q8_) {  // INT8 checkpoint: the producers' W4A8 prequantization is off (gemm.cu gemm_q8_model)
