@@ -52,6 +52,8 @@ struct In {
     double total = 0;            // MemTotal (bytes)
     double avail = 0;            // MemAvailable at boot (bytes)
     double cg_limit = 0, cg_anon = 0;  // cgroup v2 memory.max of the process and its anonymous bytes (0: no limit)
+    double commit_cap = 0;  // [win-commit] Windows: the commit limit less the cards' VRAM (WDDM charges it to commit once
+                            // they are full); caps MemTotal as a cgroup limit does (0: none)
     double reserve = -1;         // OS + desktop reserve (< 0: max(8 GB, 8 % of MemTotal))
     double margin_now = -1;      // the runtime guard's margin for MemAvailable (< 0: max(8 GB, 5 %), host_mem.h)
     double base = 6 * GB;        // the server process (Python, torch, vision, CUDA)
@@ -123,7 +125,10 @@ inline double qfn_expert_host_est(int cards, const std::vector<double>& free_byt
 
 // MemTotal / MemAvailable as the process sees them: a cgroup memory limit (systemd-run -p MemoryMax, docker --memory)
 // caps both
-inline double eff_total(const In& in) { return in.cg_limit > 0 ? std::min(in.total, in.cg_limit) : in.total; }
+inline double eff_total(const In& in) {
+    double t = in.cg_limit > 0 ? std::min(in.total, in.cg_limit) : in.total;
+    return in.commit_cap > 0 ? std::min(t, in.commit_cap) : t;
+}
 inline double eff_avail(const In& in) {
     return in.cg_limit > 0 ? std::min(in.avail, std::max(0.0, in.cg_limit - in.cg_anon)) : in.avail;
 }
@@ -336,6 +341,7 @@ inline Out plan_wait(In& in, F read_avail, double wait_s, double* waited, bool (
 inline std::string line(const In& in, const Out& o) {
     std::string s = std::string(in.tag) + fmt("host RAM plan: MemTotal %.1f GB, MemAvailable %.1f GB", in.total / GB, in.avail / GB);
     if (in.cg_limit > 0) s += fmt(", cgroup limit %.1f GB (%.1f GB anonymous in it)", in.cg_limit / GB, in.cg_anon / GB);
+    if (in.commit_cap > 0) s += fmt(", commit limit less the cards' VRAM %.1f GB (WDDM)", in.commit_cap / GB);
     s += fmt(", reserve %.1f GB (OS + desktop)", o.reserve / GB);
     s += fmt(", server base %.1f GB", in.base / GB);
     if (in.pin_cap > 0) s += fmt(", host memory the cards may map %.1f GB per card (WDDM)", in.pin_cap / GB);
@@ -365,6 +371,7 @@ inline std::string json(const In& in_, const Out& o_, double experts_actual = -1
     experts_actual = std::isfinite(experts_actual) ? experts_actual : -1;
     std::string s = fmt("{\"mem_total_gb\": %.2f, \"mem_available_gb\": %.2f, \"reserve_gb\": %.2f", in.total / GB, in.avail / GB, o.reserve / GB);
     if (in.cg_limit > 0) s += fmt(", \"cgroup_limit_gb\": %.2f", in.cg_limit / GB);
+    if (in.commit_cap > 0) s += fmt(", \"commit_cap_gb\": %.2f", in.commit_cap / GB);
     s += fmt(", \"server_base_gb\": %.2f, \"engine_buffers_gb\": %.2f", in.base / GB, in.fixed / GB);
     if (in.qfn) {
         s += fmt(", \"experts_gb_estimate\": %.2f", in.experts / GB);

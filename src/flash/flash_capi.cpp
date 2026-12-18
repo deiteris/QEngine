@@ -8,6 +8,7 @@
 // again (27B QE_PREFIX_GB). Built as libqflash.so.
 #include "../env.h"
 #include "../cuda_sched.h"
+#include "../win_commit.h"
 #include "expert_read.h"
 #include "../qe_log.h"
 #include "../drv_gate.h"
@@ -4630,6 +4631,7 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
     }
     // [cuda-sched] before any context exists, after the guard (a refused start creates none on another server's card)
     qe_cuda_sched_init(devices && *devices ? devices : "0,1,2", "qflash");
+    qe_win_commit_init(devices && *devices ? devices : "0,1,2", "qflash");  // [win-commit]
     // (FLASH_KV=ram needs TP. 4 cards under auto: refused here, before anything is built, when the driver already rules out
     // peer access; the data check can still end it at the pick)
     if (!forced && e->ng == kMaxTp && kv_ram_mode() && !driver_peer_all(e->devs)) {
@@ -4885,6 +4887,9 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
             const qe_hostmem::CgroupMem cg = qe_hostmem::cgroup_mem();
             in.cg_limit = cg.limit;
             in.cg_anon = cg.anon;
+#ifdef _WIN32
+            in.commit_cap = (double)qe_hostmem::win_commit_cap();  // [win-commit]
+#endif
         }
         in.margin_now = (double)qe_hostmem::margin();
         if (env_double("QE_HOST_RESERVE_GB", -1.0) >= 0) in.reserve = env_double("QE_HOST_RESERVE_GB", -1.0) * 1e9;
@@ -4991,6 +4996,7 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
             t.avail = in.avail;
             t.cg_limit = in.cg_limit;
             t.cg_anon = in.cg_anon;
+            t.commit_cap = in.commit_cap;
             // [disk-tier-r01fix] (review L2) the reserve host_budget.h used (the whole host's, also after the replica step)
             // and the base sized from the real host's total, not a replica's share
             if (env_set("QE_HOST_RESERVE_GB") || env_int("QE_REPLICA_SHARE", 1) > 1) t.reserve = in.reserve;
@@ -5427,12 +5433,6 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
         // ([dyn-slots-r3fix] review L2: the pipeline modes never go lazy, pptp included: it runs as pp from the parse on, and the
         // workers check their stage count too)
         const bool lazy_ok = flash::slot_lazy_planned(e->devs, par == flash_pp::Par::PP || pptp, S);
-#ifdef _WIN32
-        // ([dyn-slots-r3fix] Windows: lazy needs host-NUMA VMM chunks, a Linux driver feature: every block at load, as 2.0)
-        if (S > 1 && env_int("FLASH_SLOT_LAZY", 1) != 0 && (e->small || env_int("FLASH_SLOT_LAZY", 1) == 2))
-            fprintf(stderr, "[qflash] dynamic slots: lazy slot memory is off on Windows (it needs host-NUMA VMM memory, Linux only): every "
-                            "slot's state block is allocated at load\n");
-#endif
         // ([dyn-slots-r3fix] review M1: the start-up wait is against the full plan, every slot's block; both fits below use that
         // one free value)
         int Sf = S;
@@ -6209,6 +6209,9 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
     e->a_peak = e->claimed_n();
     e->dyn_serving = true;
     for (Worker* w : e->W) w->set_serving();  // (the whole load done: the VRAM-pressure check and serving-time reclaims start)
+#ifdef _WIN32
+    qe_hostmem::win_cards_loaded() = true;  // [win-commit] (the cards are filled)
+#endif
     if (e->pph)
         for (Worker* w : e->pph->S) w->set_serving();
     return e;

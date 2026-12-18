@@ -942,7 +942,7 @@ inline long long ctx_fit(long long ctx, double fmin, Need need) {
     while (x > cmin && need(x) > fmin) x = std::max<long long>(cmin, (x - std::max<long long>(x / 8, 8192)) / 8192 * 8192);
     return x;
 }
-// lazy slot memory at load: ok = slot_lazy_planned (VMM with host chunks, 2..64 slots, not pp / pptp, Linux); mode =
+// lazy slot memory at load: ok = slot_lazy_planned (VMM with host chunks, 2..64 slots, not pp / pptp); mode =
 // FLASH_SLOT_LAZY (0 never, 1 only where one charged block buys context and only in small mode, 2 always where ok)
 inline bool slot_lazy_pick(bool ok, int slots, long long c_full, long long c_lazy, bool small, int mode) {
     if (!ok || slots < 2 || mode == 0) return false;

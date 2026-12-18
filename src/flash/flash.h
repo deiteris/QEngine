@@ -167,18 +167,13 @@ inline std::atomic<bool>& slot_lazy_flag() {
     static std::atomic<bool> f{false};
     return f;
 }
-// [dyn-slots-r3fix] Windows: never (the expert chunks' host side needs host-NUMA VMM chunks, a Linux driver feature; qe_create logs
-// it once where lazy would have been considered)
+// (the expert chunks' host side needs host-NUMA VMM chunks: qe_vmm::supported_host asks the driver; [win-lazy-slots] Windows
+// too, measured on driver 616.92: an RTX 3090 and an RTX 4070 Ti SUPER report it and back a mapped host-NUMA chunk)
 inline bool slot_lazy_planned(const std::vector<int>& devs, bool pp, int slots) {
-#ifdef _WIN32
-    (void)devs, (void)pp, (void)slots;
-    return false;
-#else
     if (env_int("FLASH_SLOT_LAZY", 1) == 0 || env_int("FLASH_VRAM_ADAPT", 1) == 0 || pp || slots < 2 || slots > 64) return false;
     for (int d : devs)
         if (!qe_vmm::supported_host(d)) return false;
     return true;
-#endif
 }
 // [small-vram] the sequence-slot default: FLASH_MAX_SEQS when set, else the small-card pick (flash_pp::small_card_slots,
 // set once at start before any slot is sized) or the wide pick ([scale-wide]: Qwen4 2 cards 32, 1 card 24), else 16

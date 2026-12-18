@@ -39,6 +39,7 @@ using qe_hostbudget::GB;
 struct In {
     double total = 0, avail = 0;        // MemTotal / MemAvailable (bytes)
     double cg_limit = 0, cg_anon = 0;   // cgroup v2 memory.max of the process and its anonymous bytes (0: no limit)
+    double commit_cap = 0;              // [win-commit] Windows: host_budget.h In::commit_cap
     double reserve = -1, base = -1;     // explicit QE_HOST_RESERVE_GB / QE_HOST_BASE_GB (bytes; < 0: the scaled defaults)
     double pin_cap = 0;                 // [win-pin-cap] host memory one card may map (WDDM; 0: no cap)
     double fixed = 0;                   // the engine's other pinned buffers (embeddings, head rows)
@@ -99,6 +100,7 @@ inline Out plan(const In& in) {
     hi.avail = in.avail;
     hi.cg_limit = in.cg_limit;
     hi.cg_anon = in.cg_anon;
+    hi.commit_cap = in.commit_cap;
     const double total = qe_hostbudget::eff_total(hi), avail = qe_hostbudget::eff_avail(hi);
     const double cold = std::max(0.0, in.cold);
     o.ngram_rows = in.ngram <= 0 ? 0.0 : in.ngram_pinned ? in.ngram : std::max(std::min(in.ngram, 1.5 * GB), std::max(0.0, in.ngram_rowcache));
@@ -157,7 +159,8 @@ inline Out plan(const In& in) {
 // the start-up line's probe part
 inline std::string probe(const In& in, const Out& o) {
     using qe_hostbudget::fmt;
-    const double tot = in.cg_limit > 0 ? std::min(in.total, in.cg_limit) : in.total;
+    const double tot = std::min(in.cg_limit > 0 ? std::min(in.total, in.cg_limit) : in.total,
+                                in.commit_cap > 0 ? in.commit_cap : in.total);  // (as host_budget.h eff_total)
     std::string s = fmt("RAM tier %.1f GB of %.1f GB host-backed", o.tier / GB, in.cold / GB) + " (" + o.bound;
     if (o.hb_rule) {  // (>= 48 GB: host_budget.h's room, no tier margin; review N1: signed values)
         s += fmt("; host plan room %.1f GB = MemTotal %.1f - reserve %.1f", o.room / GB, tot / GB, o.reserve / GB) +

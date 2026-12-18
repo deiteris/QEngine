@@ -193,7 +193,7 @@ int pipe2(int fds[2], int flags);
 int clock_gettime(clockid_t id, struct timespec* ts);
 int kill(pid_t pid, int sig);
 int pause(void);
-unsigned long long qe_win_meminfo_kb(const char* key);  // /proc/meminfo keys from GlobalMemoryStatusEx / GetPerformanceInfo
+unsigned long long qe_win_meminfo_kb(const char* key);  // /proc/meminfo keys from GlobalMemoryStatusEx / GetPerformanceInfo (+ CommitAvailable, CommitLimit)
 ssize_t pread(int fd, void* buf, size_t n, off_t off);
 ssize_t pwrite(int fd, const void* buf, size_t n, off_t off);
 int posix_memalign(void** p, size_t align, size_t n);

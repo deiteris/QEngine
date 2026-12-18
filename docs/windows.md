@@ -89,11 +89,17 @@ told about later previews.
 - Speeds on one 8-16 GB card (small-VRAM mode) were measured on an RTX 3090 with its memory limited; real cards of
   that size have less memory bandwidth.
 - Lazy slot memory (2.1: a conversation slot takes graphics memory only while it is used): Qwen3.8-27B has it on
-  Windows too (its slot memory comes from the graphics card's own pool). Qwen4-35B-A3B and Flash-Next do not: theirs
-  needs a CUDA virtual-memory feature (host-memory VMM) that Windows drivers do not offer, so every slot's memory is set
-  aside when the model loads, as in 2.0 (Qwen4-35B-A3B on an 8 GB card keeps the 2.0 context: 40,960 tokens at 4
-  conversations; Linux 57,344). The rest of dynamic slots (idle conversations give their slot back, the expert cache
-  gets the memory of unused slots) works on Windows for every model.
+  Windows too (its slot memory comes from the graphics card's own pool). Qwen4-35B-A3B and Flash-Next need a CUDA
+  virtual-memory feature for it (host-memory VMM); the engine asks the driver at start, and driver 616.92 offers it
+  (measured on an RTX 3090 and an RTX 4070 Ti SUPER), so on such a driver it works as on Linux (Qwen4-35B-A3B on an 8 GB
+  card: 57,344 tokens at 4 conversations instead of 40,960). Not yet tested on Windows with those models. The rest of
+  dynamic slots (idle conversations give their slot back, the expert cache gets the memory of unused slots) works on
+  Windows for every model.
+- Host memory and the pagefile: under WDDM every allocation of graphics memory is also charged to the system commit
+  (the limit is the RAM plus the pagefiles), although it uses no RAM. With a small pagefile the commit can run out while
+  the RAM still looks free. The engines count it: their memory guards (archive, pinned prefixes, the n-gram table, the
+  host-RAM plan) use the lesser of the free RAM and the free commit less the graphics memory they can still allocate
+  (start-up line `host memory: ... commit ... free of ...`). A larger pagefile raises the commit limit.
 
 - 2.2: Qwen4-35B-A3B with experts read from disk when host RAM is short, and on two small cards, use the same code on
   Windows, but I have tested both on Linux only so far. The 27B GEMM tuning table is kept in `.cache\qengine` inside

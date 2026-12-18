@@ -246,8 +246,11 @@ def run_bounded(cmd, timeout):
 
 
 def task_states():
-    """[(tid, comm, state, wchan, syscall)] of this process's threads (from /proc, never blocks on the driver)."""
+    """[(tid, comm, state, wchan, syscall)] of this process's threads (from /proc, never blocks on the driver; none without
+    /proc: Windows)."""
     out = []
+    if not os.path.isdir("/proc/self/task"):
+        return out
     for t in sorted(os.listdir("/proc/self/task"), key=int):
         def rd(f):
             try:
@@ -292,10 +295,24 @@ def hard_exit(code):
 def hard_exit_guard(after_s, code=75):
     """The hard bound of the hang path: an in-process timer exits with `code` after `after_s`, and an outside watcher
     process SIGKILLs this one (SIGCONT first: a killed gdb can leave it stopped) after_s + 10 s later if it still
-    runs. The watcher ends quietly when this process exits first (its pipe closes)."""
+    runs. The watcher ends quietly when this process exits first (its pipe closes; Windows: it waits on this process's
+    handle and terminates it with `code`)."""
     t = threading.Timer(after_s, lambda: hard_exit(code))
     t.daemon = True
     t.start()
+    if sys.platform == "win32":  # [win] no select() on a pipe, no SIGKILL: the watcher waits on this process's handle
+        src = ("import ctypes, sys\n"
+               "k = ctypes.windll.kernel32\n"
+               "h = k.OpenProcess(0x00100001, False, int(sys.argv[1]))\n"  # SYNCHRONIZE | PROCESS_TERMINATE
+               "if h and k.WaitForSingleObject(h, int(float(sys.argv[2]) * 1000)) == 0x102:\n"  # WAIT_TIMEOUT: still runs
+               "    k.TerminateProcess(h, int(sys.argv[3]))\n")
+        try:
+            subprocess.Popen([sys.executable, "-I", "-c", src, str(os.getpid()), str(after_s + 10.0), str(code)],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=0x08000000)  # CREATE_NO_WINDOW
+        except Exception as ex:
+            print(f"[hang] outside watcher not started: {ex}", flush=True)
+        return
     try:
         r, w = os.pipe()  # the watcher reads r: EOF = this process is gone
         src = ("import os, select, signal, sys\n"

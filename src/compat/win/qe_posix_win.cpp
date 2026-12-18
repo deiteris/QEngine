@@ -509,6 +509,10 @@ unsigned long long qe_win_meminfo_kb(const char* key) {
         if (!GetPerformanceInfo(&pi, sizeof pi)) return 0;
         return ((unsigned long long)pi.SystemCache * pi.PageSize) >> 10;
     }
+    // [win-commit] the system commit charge's room (ullAvailPageFile: commit limit - commit charge) and the limit (RAM +
+    // pagefiles): a VRAM allocation under WDDM is charged to it too, a pin or malloc past it fails
+    if (k == "CommitAvailable") return ms.ullAvailPageFile >> 10;
+    if (k == "CommitLimit") return ms.ullTotalPageFile >> 10;
     if (k == "SwapTotal") return ms.ullTotalPageFile > ms.ullTotalPhys ? (ms.ullTotalPageFile - ms.ullTotalPhys) >> 10 : 0;
     if (k == "SwapFree") return ms.ullAvailPageFile > ms.ullAvailPhys ? (ms.ullAvailPageFile - ms.ullAvailPhys) >> 10 : 0;
     return 0;

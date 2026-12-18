@@ -507,6 +507,9 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
             const qe_hostmem::CgroupMem cg = qe_hostmem::cgroup_mem();
             in.cg_limit = cg.limit;
             in.cg_anon = cg.anon;
+#ifdef _WIN32
+            in.commit_cap = (double)qe_hostmem::win_commit_cap();  // [win-commit]
+#endif
         }
         in.margin_now = (double)qe_hostmem::margin();
         if (env_double("QE_HOST_RESERVE_GB", -1.0) >= 0) in.reserve = env_double("QE_HOST_RESERVE_GB", -1.0) * 1e9;
@@ -5690,7 +5693,7 @@ bool Engine::pool_regrow_now(size_t need_tokens) {
 // [dyn-slots-r45fix] (review M2) the decision in one place: plan_slots makes it, dfl_init's memory check charges one slot by it
 bool Engine::lazy_slots_want(int nslots) const {
     // [win-lazy-slots] Windows too: each slot's state has its own device VMM range (cuMemCreate / cuMemMap work under
-    // WDDM), its memory taken from the KV pool's top; no host-NUMA VMM chunks as the Qwen4 lazy blocks, which Windows lacks
+    // WDDM), its memory taken from the KV pool's top (no host-NUMA VMM chunks, as the Qwen4 lazy blocks have)
     bool vmm = true;
     for (auto& w : workers_) vmm = vmm && qe_vmm::supported(w->device);
     return nslots > 1 && vram_adapt_ && vmm && env_int("QE_SLOT_LAZY", 1) != 0 &&

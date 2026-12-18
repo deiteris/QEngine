@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #include <mutex>
 #include <string>
@@ -147,7 +148,90 @@ inline CgroupMem cgroup_mem() {
     return r;
 }
 
-// MemAvailable in bytes (cached for 100 ms unless `fresh`)
+#ifdef _WIN32
+// [win-commit] Windows: the system commit is a second limit next to free RAM. WDDM charges every VRAM allocation to the
+// process's commit without using RAM (measured: 8 GiB of VRAM, +8.6 GB of commit), so with a small pagefile (a commit limit
+// about the RAM's size) the commit runs out while free RAM still looks large, and the next pin, malloc or VRAM allocation
+// (the KV pool, lazy slots, graphs) fails, in this process or in another one. available() is the lesser of free RAM and the
+// commit's room less the free VRAM of this engine's cards while it loads (what it can still allocate there: the host-RAM plan
+// runs before the load fills them; read live, so what the load allocates is not counted twice; win_cards_loaded). Free VRAM from NVML (no CUDA call: any
+// thread, never inside a capture); the cards by PCI bus id (set_win_cards, win_commit.h at qe_create)
+namespace detail {
+struct WinCards {
+    std::mutex mu;
+    std::vector<void*> dev;  // NVML handles
+    int (*mem)(void*, void*) = nullptr;
+};
+inline WinCards& win_cards() {
+    static WinCards w;
+    return w;
+}
+}  // namespace detail
+// the engine's cards (PCI bus ids as cudaDeviceGetPCIBusId gives them); false: NVML gave no handle for one of them (then
+// none is counted: the commit's room alone)
+inline bool set_win_cards(const std::vector<std::string>& bus) {
+    detail::WinCards& w = detail::win_cards();
+    std::lock_guard<std::mutex> l(w.mu);
+    w.dev.clear();
+    void* h = dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL);  // (compat: nvml.dll)
+    if (!h) return false;
+    auto init = (int (*)())dlsym(h, "nvmlInit_v2");
+    auto by_bus = (int (*)(const char*, void**))dlsym(h, "nvmlDeviceGetHandleByPciBusId_v2");
+    w.mem = (int (*)(void*, void*))dlsym(h, "nvmlDeviceGetMemoryInfo");
+    if (!init || !by_bus || !w.mem || init() != 0) return false;
+    for (const std::string& b : bus) {
+        void* d = nullptr;
+        if (by_bus(b.c_str(), &d) == 0 && d) w.dev.push_back(d);
+    }
+    if (w.dev.size() == bus.size()) return true;
+    w.dev.clear();
+    return false;
+}
+// free VRAM of the engine's cards (bytes)
+inline size_t win_vram_free() {
+    struct Mem { unsigned long long total, free, used; };  // nvmlMemory_t
+    detail::WinCards& w = detail::win_cards();
+    std::lock_guard<std::mutex> l(w.mu);
+    size_t f = 0;
+    for (void* d : w.dev) {
+        Mem m{};
+        if (w.mem(d, &m) == 0) f += (size_t)m.free;
+    }
+    return f;
+}
+// total VRAM of the engine's cards (bytes)
+inline size_t win_vram_total() {
+    struct Mem { unsigned long long total, free, used; };  // nvmlMemory_t
+    detail::WinCards& w = detail::win_cards();
+    std::lock_guard<std::mutex> l(w.mu);
+    size_t t = 0;
+    for (void* d : w.dev) {
+        Mem m{};
+        if (w.mem(d, &m) == 0) t += (size_t)m.total;
+    }
+    return t;
+}
+// the host-RAM plans' size cap (host_budget.h In::commit_cap): the commit limit less the cards' VRAM, charged to commit once
+// the engine has filled them (bytes, >= 1; 0: not readable)
+inline size_t win_commit_cap() {
+    const size_t c = meminfo_kb("CommitLimit") << 10, v = win_vram_total();
+    return !c ? 0 : c > v ? c - v : 1;
+}
+// the engine's load is done (qe_create's end): from now on the cards' free VRAM is no longer counted against the commit. What
+// the engine still allocates there is small (graphs, workspaces, lazy slot blocks) and the margin holds it, while the free
+// VRAM left after the load is mostly never taken (measured: 9.7 GiB free on the RTX 3090 with the 27B on 2 cards, 262K)
+inline std::atomic<bool>& win_cards_loaded() {
+    static std::atomic<bool> b{false};
+    return b;
+}
+// the commit's room for host memory (bytes, >= 1; 0: not readable)
+inline size_t win_commit_room() {
+    const size_t c = meminfo_kb("CommitAvailable") << 10, v = win_cards_loaded().load() ? 0 : win_vram_free();
+    return !c ? 0 : c > v ? c - v : 1;
+}
+#endif
+
+// MemAvailable in bytes (cached for 100 ms unless `fresh`); Windows: the lesser of it and the commit's room ([win-commit])
 inline size_t available(bool fresh = false) {
     const char* ov = override_env();
     if (ov && ov[0] != '@') {
@@ -175,6 +259,9 @@ inline size_t available(bool fresh = false) {
             // 1 byte, never 0 (0 means "not read yet" here; review M1: it used to read as no limit)
             const CgroupMem c = cgroup_mem();
             if (c.limit > 0) v = std::max<size_t>(1, std::min(v, (size_t)std::max(0.0, c.limit - c.anon)));
+#ifdef _WIN32
+            if (const size_t cr = win_commit_room()) v = std::min(v, cr);
+#endif
         }
         last = v ? v : 1;
         t = now;
