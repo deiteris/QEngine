@@ -214,8 +214,8 @@ char* pin_host_file(const std::string& path, size_t off, size_t n, const void* s
     static const bool thp = env_int("FLASH_PIN_THP", 0);
     if (thp) madvise(p, cap, MADV_HUGEPAGE);
     numa_place(p, cap, numa);  // before the first touch
-    const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECT);
-    CHECK(fd >= 0, "pin_host_file: cannot open %s", path.c_str());
+    int fd = -1, fdb = -1;  // [file-cache] direct, and buffered for a direct read the volume refuses
+    qe_open_direct(path, &fd, &fdb);
     const char* msrc = (const char*)src - lead;  // mapping address of file offset foff
     const long pgsz = sysconf(_SC_PAGESIZE);
     threads = (int)std::max<size_t>(1, std::min<size_t>(threads, cap / PG));
@@ -238,33 +238,11 @@ char* pin_host_file(const std::string& path, size_t off, size_t n, const void* s
                     hit[t] += ve - b;
                 } else {
                     const size_t rl = (ve - b + AL - 1) / AL * AL;  // whole 4 KB units (the buffer extends to cap)
-                    for (size_t o = 0; o < rl;) {
-                        ssize_t r = pread(fd, p + b + o, rl - o, foff + b + o);
-                        {  // test: FLASH_TEST_PREAD_FAIL=n makes the n-th read fail (EIO) once
-                            static const long fail_at = env_ll("FLASH_TEST_PREAD_FAIL", 0);
-                            static std::atomic<long> nread{0};
-                            if (fail_at > 0 && ++nread == fail_at) { r = -1; errno = EIO; }
-                        }
-                        if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-                        // a failed read must not leave the table silently wrong (it used to be zero-filled as if it
-                        // were the end of the file)
-                        CHECK(r >= 0, "pin_host_file: read of %s at %zu failed: %s", path.c_str(), (size_t)(foff + b + o),
-                              strerror(errno));
-                        if (r == 0) {  // end of the file: the rest of the last block is padding
-                            CHECK(b + o >= tot, "pin_host_file: %s ended at %zu, expected %zu bytes", path.c_str(),
-                                  (size_t)(foff + b + o), (size_t)(foff + tot));
-                            memset(p + b + o, 0, rl - o);
-                            break;
-                        }
-                        o += r;
-                        // the needed bytes are in: the rest of the 4 KB unit is padding. (A short read ends at the end of
-                        // the file; reading on from there would be misaligned, which an unbuffered Windows handle refuses
-                        // with EINVAL where Linux O_DIRECT returns 0)
-                        if (b + o >= tot) {
-                            if (o < rl) memset(p + b + o, 0, rl - o);
-                            break;
-                        }
-                    }
+                    // (file_cache.h: a failed read stops the load, the padding past the table's end is zeroed; the test hook
+                    // FLASH_TEST_PREAD_FAIL=n is there)
+                    bool retried = false;
+                    double secs = 0;
+                    qe_read_file_range(fd, fdb, path, p + b, foff + b, foff + b + rl, foff + tot, &retried, &secs);
                 }
                 if (e > ve) memset(p + ve, 0, e - ve);
                 charge.touched(e - b);
@@ -290,7 +268,7 @@ char* pin_host_file(const std::string& path, size_t off, size_t n, const void* s
     size_t h = 0;
     for (size_t x : hit) h += x;
     posix_fadvise(fd, foff, tot, POSIX_FADV_DONTNEED);
-    ::close(fd);
+    qe_close_direct(fd, fdb);
     fprintf(stderr, "[flash] pinned %.1f GB of %s: %.1f GB from the page cache, the rest read directly\n", n / 1e9,
             path.c_str(), h / 1e9);
     return p + lead;
@@ -2451,7 +2429,7 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
             if (!xr && !skipped) g_xr_cache.skip(xt[0]->data, p_.ngpu), skipped = true;
             return;
         }
-        if (xr) xr->ask(ex);  // (the probe found a stale group file: the cold groups' experts too)
+        if (xr) xr.ask(ex);  // (the probe found a stale group file: the cold groups' experts too)
         else xr = g_xr_cache.get(st, xt, xs, 6, NE, ex, p_.ngpu);
     };
     read_experts();
@@ -2468,16 +2446,16 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         int32_t* hdq = (int32_t*)(hgs + gsw);
         uint16_t* hds = (uint16_t*)(hdq + dqw);
         const int e = k / NGRP, g = k % NGRP, sh = e == NE;
-        const char* gq = sh ? q[1][0]->data : xr->at(0, e);  // (the shared expert, one: from the mapping)
-        const char* gs = sh ? q[1][1]->data : xr->at(1, e);
+        const char* gq = sh ? q[1][0]->data : xr.at(0, e);  // (the shared expert, one: from the mapping)
+        const char* gs = sh ? q[1][1]->data : xr.at(1, e);
         for (int half = 0; half < 2; half++)  // gate rows, then up rows
             for (int i = 0; i < GRP; i++) {
                 const int row = half * INTER + g * GRP + i;
                 memcpy(&hgq[(size_t)(half * GRP + i) * (H / 8)], gq + (size_t)row * (H / 8) * 4, H / 2);
                 memcpy(&hgs[(size_t)(half * GRP + i) * (H / 128)], gs + (size_t)row * (H / 128) * 2, H / 128 * 2);
             }
-        const char* dq = sh ? q[1][2]->data : xr->at(2, e);
-        const char* ds = sh ? q[1][3]->data : xr->at(3, e);
+        const char* dq = sh ? q[1][2]->data : xr.at(2, e);
+        const char* ds = sh ? q[1][3]->data : xr.at(3, e);
         for (int row = 0; row < H; row++) {
             memcpy(&hdq[(size_t)row * (GRP / 8)], dq + ((size_t)row * (INTER / 8) + g * (GRP / 8)) * 4, GRP / 2);
             hds[row] = *(const uint16_t*)(ds + ((size_t)row * (INTER / 128) + g) * 2);
@@ -2490,13 +2468,13 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         uint32_t* hgh = (uint32_t*)(hds + dsw);
         uint32_t* hdh = hgh + ghw;
         if (qh[sh][0]) {
-            const char* gh = sh ? qh[1][0]->data : xr->at(4, e);
+            const char* gh = sh ? qh[1][0]->data : xr.at(4, e);
             for (int dr = 0; dr < 2 * GRP; dr++) {
                 const int t = dr / 16, j = dr % 16;
                 const int row = (j < 8 ? 0 : INTER) + g * GRP + 8 * t + (j & 7);
                 memcpy(&hgh[(size_t)dr * (H / 16)], gh + (size_t)row * (H / 16) * 4, H / 4);
             }
-            const char* dh = sh ? qh[1][1]->data : xr->at(5, e);
+            const char* dh = sh ? qh[1][1]->data : xr.at(5, e);
             for (int row = 0; row < H; row++)
                 memcpy(&hdh[(size_t)row * (GRP / 16)], dh + ((size_t)row * (INTER / 16) + g * (GRP / 16)) * 4, GRP / 4);
         } else {
@@ -2530,7 +2508,7 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         double ta = now_s();
         if (rec[bi]) CUDA_CHECK(cudaEventSynchronize(ev[bi]));  // the copy out of this host buffer is done
         for (int b = 0; b < n; b++)  // [q35-dio-load] this batch's routed experts are read
-            if (kv[j0 + b] / NGRP < NE) xr->wait(kv[j0 + b] / NGRP);
+            if (kv[j0 + b] / NGRP < NE) xr.wait(kv[j0 + b] / NGRP);
         g_tw += now_s() - ta, ta = now_s();
         char* hb = hbuf + bi * CH * SG;
         char* db = dbuf + bi * CH * SG;
