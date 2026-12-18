@@ -2041,7 +2041,6 @@ void Worker::load(const SafeTensors& st, const HostTables& ht, const SafeTensors
     g_s2.release();
     g_s3.release();
     g_hs.release();
-    g_xr_buf.release();  // [q35-dio-load] (the expert reads' buffer)
 }
 
 // Shared expert views (mode A stage on the card of TP rank vown_, flash.h set_views): the stage's layer li (-1: the MTP
@@ -2439,7 +2438,8 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
 #endif
     const size_t xs[6] = {(size_t)2 * INTER * (H / 8) * 4, (size_t)2 * INTER * (H / 128) * 2, (size_t)H * (INTER / 8) * 4,
                           (size_t)H * (INTER / 128) * 2, (size_t)2 * INTER * (H / 16) * 4, (size_t)H * (INTER / 16) * 4};
-    std::unique_ptr<ExpertRead> xr;
+    ExpertCache::Hold xr;  // (the layer's shared read: every card of the plan loads from one, expert_read.h)
+    bool skipped = false;
     auto read_experts = [&] {
         std::vector<int> ex;
         for (const std::vector<int>* v : {&probe, &ks})
@@ -2447,9 +2447,12 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
                 if (k / NGRP < NE) ex.push_back(k / NGRP);
         std::sort(ex.begin(), ex.end());
         ex.erase(std::unique(ex.begin(), ex.end()), ex.end());
-        xr.reset();  // (a previous read: stopped and joined before its buffer is reused)
-        xr.reset(new ExpertRead);
-        xr->start(st, xt, xs, 6, NE, ex);
+        if (ex.empty()) {  // (only the shared expert: from the mapping; this card is done with the layer's shared read)
+            if (!xr && !skipped) g_xr_cache.skip(xt[0]->data, p_.ngpu), skipped = true;
+            return;
+        }
+        if (xr) xr->ask(ex);  // (the probe found a stale group file: the cold groups' experts too)
+        else xr = g_xr_cache.get(st, xt, xs, 6, NE, ex, p_.ngpu);
     };
     read_experts();
     const int dt_li = (int)(&L - L_.data());
@@ -2526,10 +2529,8 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         const int n = (int)std::min<size_t>(CH, kv.size() - j0);
         double ta = now_s();
         if (rec[bi]) CUDA_CHECK(cudaEventSynchronize(ev[bi]));  // the copy out of this host buffer is done
-        int need = -1;  // [q35-dio-load] this batch's routed experts are read (the reader goes in expert order)
-        for (int b = 0; b < n; b++)
-            if (kv[j0 + b] / NGRP < NE) need = std::max(need, kv[j0 + b] / NGRP);
-        if (need >= 0) xr->wait(need);
+        for (int b = 0; b < n; b++)  // [q35-dio-load] this batch's routed experts are read
+            if (kv[j0 + b] / NGRP < NE) xr->wait(kv[j0 + b] / NGRP);
         g_tw += now_s() - ta, ta = now_s();
         char* hb = hbuf + bi * CH * SG;
         char* db = dbuf + bi * CH * SG;
@@ -2603,7 +2604,7 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
     }
     batches(ks, nullptr);
     CUDA_CHECK(cudaStreamSynchronize(st_));
-    xr->finish();
+    xr.release();
     for (auto& x : ev) CUDA_CHECK(cudaEventDestroy(x));
     g_s1.release();
     g_s2.release();
@@ -4996,7 +4997,6 @@ void Worker::load_deferred_groups() {
     }
     ec_defer_l_.clear();
     g_hs.release();
-    g_xr_buf.release();  // [q35-dio-load] (the expert reads' buffer)
     // (the budget above kept the ring's bytes free: it fits unless the estimate was off; then smaller, never an abort)
     // [q4-two-small-r2] small mode, where the budget could not keep the ring's bytes (fewer resident groups fit than the ring
     // takes: VRAM taken during the load): the ring takes only what is free above the margin. It took the margin (keep 0), and
@@ -5797,7 +5797,6 @@ size_t Worker::release_failed_load(bool tp_rank) {
     g_s2.release();
     g_s3.release();
     g_hs.release();
-    g_xr_buf.release();  // [q35-dio-load] (the expert reads' buffer)
     (void)cudaGetLastError();
     wbytes_ = 0;
     return had;
