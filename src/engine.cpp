@@ -70,7 +70,10 @@ void GpuPool::loop(int rank) {
             if (stop_) return;
             job = job_;
         }
+        qe_wd_crumb(rank, devices_[rank], "pool job start (gen)", (long long)seen, 0);  // [q27-crumbs] hang reports
         job(rank);
+        if (after_job_) after_job_(rank);
+        qe_wd_crumb(rank, devices_[rank], "pool job done (gen)", (long long)seen, 0);
         {
             std::lock_guard<std::mutex> l(mu_);
             busy_ &= ~(1u << rank);
@@ -307,6 +310,12 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
         if (f) fclose(f);
     }
     pool_.reset(new GpuPool(devices));
+    // [wddm-flush] (cuda_sched.h) the host waits on rank 0 every step, never on the other ranks: each rank queries its
+    // streams after its part of every job, so its launches reach the card
+    if (devices.size() > 1 && qe_wddm_flush_on())
+        pool_->set_after_job([this](int r) {
+            if (r < (int)workers_.size() && workers_[r]) workers_[r]->submit_launches();
+        });
     if (env_str("QE_LSA")) {  // LSA refusals before anything is allocated: one behaviour (off, the reason on stdout)
         std::string why;
         if (!comm_.p2p) why = "it needs peer access (P2P) between the GPUs";

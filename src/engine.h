@@ -27,9 +27,12 @@ public:
     explicit GpuPool(const std::vector<int>& devices);
     ~GpuPool();
     void run(const std::function<void(int rank)>& job);
+    // [wddm-flush] called on each rank's thread after its part of every job (Engine: submit the rank's launches)
+    void set_after_job(std::function<void(int rank)> f) { after_job_ = std::move(f); }
 
 private:
     void loop(int rank);
+    std::function<void(int)> after_job_;
     std::vector<int> devices_;
     std::vector<std::thread> threads_;
     std::mutex mu_;

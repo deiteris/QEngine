@@ -2168,13 +2168,14 @@ static bool dn_core3_seg(const DnSegs& g, const float* cv, int ch, const DeltaSh
     const size_t smem = pad ? smem_pad : (size_t)2 * DnCore3<16>::buf_floats(mx, dn_pcap(s)) * 4;
     // the 64 KB opt-in per device (review M1: set on the first GPU only before; every worker thread launches on its own)
     static std::atomic<unsigned> opted{0};
-    static int nsm = 0;
+    static std::atomic<int> nsm_dev[32];  // (one per card: a single value held the last card's count on mixed cards)
     int dev;
     CUDA_CHECK(cudaGetDevice(&dev));
+    CHECK(dev >= 0 && dev < 32, "dn_core3: device %d", dev);
     if (!(opted.load() & (1u << dev))) {
         int n;
         CUDA_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
-        nsm = n;
+        nsm_dev[dev].store(n);
         CUDA_CHECK(cudaFuncSetAttribute(dn_core3_kernel<16>, cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024));
         CUDA_CHECK(cudaFuncSetAttribute(dn_core3_kernel<20>, cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024));
         opted.fetch_or(1u << dev);
@@ -2185,6 +2186,7 @@ static bool dn_core3_seg(const DnSegs& g, const float* cv, int ch, const DeltaSh
     if (env_set("QE_DN_CORE3_BPS")) bps = std::min(bps, env_int("QE_DN_CORE3_BPS", bps));
     g_bps = bps;
     const int ntiles = g.n * s.nv * 8;
+    const int nsm = nsm_dev[dev].load();
     const int grid = std::min(ntiles, std::max(1, bps) * nsm);
     g_dn_ran.store(pad ? 2 : 1, std::memory_order_relaxed);
     if (pad) dn_core3_kernel<20><<<grid, 128, smem, st>>>(g, cv, ch, s, qk, gb, slot_floats, o, mx, ntiles);

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <unistd.h>
 #include "env.h"
+#include "cuda_sched.h"
 #include <unistd.h>
 #include <chrono>
 #include "model.h"
@@ -290,6 +291,12 @@ void Worker::alloc_pool(size_t tokens) {
         (void)cudaGetLastError();
     }
     pool_ = (char*)dalloc(bytes, false);
+}
+
+void Worker::submit_launches() {
+    // (cudaErrorNotReady is the normal answer of a busy stream; a real error stays for the next checked call)
+    for (cudaStream_t s : {stream, comm_stream_, pf_stream_})
+        if (s) (void)cudaStreamQuery(s);
 }
 
 size_t Worker::free_mem() const {
@@ -932,6 +939,7 @@ void Worker::ce_loop() {
             cudaEvent_t done;
             CUDA_CHECK(cudaEventCreateWithFlags(&done, cudaEventDisableTiming));
             CUDA_CHECK(cudaEventRecord(done, ce_st_[j]));
+            if (qe_wddm_flush_on()) (void)cudaStreamQuery(ce_st_[j]);  // [wddm-flush] (nobody else waits on this stream)
             if (qe_fault_skip(rank, "ce")) continue;  // test only (QE_FAULT_KIND=ce): never published
             g_ce_hub.put(c.seq, c.kind, rank, c.peer[j], done);  // the receiver destroys it
         }
@@ -1007,6 +1015,8 @@ Worker::~Worker() {
     if (lk_cnt_h_) cudaFreeHost(lk_cnt_h_);
     for (cudaEvent_t e : {snap_ev0_, snap_ev_})
         if (e) cudaEventDestroy(e);
+    for (cudaStream_t s : {stream, comm_stream_, pf_stream_})  // [q27-crumbs] (a later report must not query them)
+        if (s) qe_wd_unstream(rank, s);
     for (cudaStream_t s : {stream, comm_stream_, pf_stream_, snap_st_})
         if (s) cudaStreamDestroy(s);
 }
@@ -1266,6 +1276,9 @@ void Worker::load(const SafeTensors& st, const SafeTensors* mtp_st, const bf16* 
     attention_prefill_init();
     dn_chunk_init();
     qe_wd_init(rank, device);  // collective watchdog: budget, rank and the host record on this device
+    qe_wd_stream(rank, device, stream);  // [q27-crumbs] the timeout report queries their states (idle / busy / error)
+    qe_wd_stream(rank, device, comm_stream_);
+    qe_wd_stream(rank, device, pf_stream_);
     const int H = c_.hidden;
 
     // --- shapes of this card's slice ---
@@ -2042,7 +2055,9 @@ void Worker::run_g_(int m, bool logits) {
         }
         graphs_.put(key, ge);
     }
+    qe_wd_crumb(rank, device, "run_g graph launch (m)", m, 0);
     CUDA_CHECK(cudaGraphLaunch(ge, stream));
+    qe_wd_crumb(rank, device, "run_g graph launched (m)", m, 0);
 }
 
 void Worker::forward(int m, bool logits, bool spec) {
@@ -2692,7 +2707,9 @@ void Worker::run_spec_batch(const std::vector<int>& slots, const std::vector<int
                         tot / cnt, tcap_tot / cnt, n, bupd_ok_, bupd_fail_);
         }
     }
+    qe_wd_crumb(rank, device, "batch graph launch (slots)", (long long)slots.size(), 0);
     CUDA_CHECK(cudaGraphLaunch(bge, stream));
+    qe_wd_crumb(rank, device, "batch graph launched (slots)", (long long)slots.size(), 0);
     blaunch_[1] = blaunch_[0];
     blaunch_[0] = bge;
 }
@@ -4139,7 +4156,11 @@ void Worker::run_spec_g_(int kv, int kd, bool launch, bool lookup, bool block, b
             CHECK(instantiate(&sge, g), "out of VRAM for a speculative-step graph");
             CUDA_CHECK(cudaGraphDestroy(g));
             spec_graphs_.put(key, sge);
-            if (launch) CUDA_CHECK(cudaGraphLaunch(sge, stream));
+            if (launch) {
+                qe_wd_crumb(rank, device, "spec graph launch, IF node (kv, kd)", kv, kd);
+                CUDA_CHECK(cudaGraphLaunch(sge, stream));
+                qe_wd_crumb(rank, device, "spec graph launched, IF node (kv, kd)", kv, kd);
+            }
             return;
         }
         // kd == 0: the MTP pass only fills its KV cache, no draft head
@@ -4194,7 +4215,11 @@ void Worker::run_spec_g_(int kv, int kd, bool launch, bool lookup, bool block, b
         CUDA_CHECK(cudaGraphDestroy(g));
         spec_graphs_.put(key, sge);
     }
-    if (launch) CUDA_CHECK(cudaGraphLaunch(sge, stream));
+    if (launch) {
+        qe_wd_crumb(rank, device, "spec graph launch (kv, kd)", kv, kd);
+        CUDA_CHECK(cudaGraphLaunch(sge, stream));
+        qe_wd_crumb(rank, device, "spec graph launched (kv, kd)", kv, kd);
+    }
 }
 
 void Worker::set_dpath(int single, int batched, int xh) {

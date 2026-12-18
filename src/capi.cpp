@@ -211,7 +211,6 @@ void qe_rope_table(double factor, double theta, int rot_dim, int native_ctx, flo
 
 // devices: comma separated CUDA ordinals, e.g. "0,1,2"; split: optional weights "1,1,1"
 void* qe_create(const char* model_dir, const char* devices, int max_t, const char* split) {
-    qe_cuda_sched_init(devices, "qengine");  // [cuda-sched] before any context exists (QE_CUDA_BLOCKING_SYNC)
     qe_diag::install_fatal_handler();  // a native backtrace on SIGSEGV & co. (issue #3, #83), then Python's faulthandler
     std::vector<int> devs;
     std::vector<double> w;
@@ -221,6 +220,8 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
         const std::string busy = qe_gpu_guard::acquire(devs);
         if (!busy.empty()) { fprintf(stderr, "qengine: %s\n", busy.c_str()); return nullptr; }
     }
+    // [cuda-sched] before any context exists, after the guard (a refused start creates none on another server's card)
+    qe_cuda_sched_init(devices, "qengine");
     if (split && *split) {
         std::stringstream s2(split);
         for (std::string x; std::getline(s2, x, ',');) w.push_back(std::stod(x));

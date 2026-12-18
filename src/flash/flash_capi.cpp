@@ -4420,7 +4420,6 @@ int qe_drv_gate(int on) {
 }
 static int brows_max(int n);  // [scale-m64] (defined with qe_step_batch)
 void* qe_create(const char* model_dir, const char* devices, int max_t, const char* split_s) {
-    qe_cuda_sched_init(devices && *devices ? devices : "0,1,2", "qflash");  // [cuda-sched] before any context exists
     // [qfn2-pf-p1] measurement: the routing trace from the C API (FLASH_RTRACE=<file> FLASH_RTRACE_CAPI=1, written at qe_destroy)
     if (env_str("FLASH_RTRACE") && env_int("FLASH_RTRACE_CAPI", 0)) rtrace_owner() = 1;
     qe_log::install();  // no blocking log write inside a step (issue #32; QE_LOG_ASYNC=0: off)
@@ -4628,6 +4627,8 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
         const std::string busy = qe_gpu_guard::acquire(e->devs);
         if (!busy.empty()) { fprintf(stderr, "qflash: %s\n", busy.c_str()); delete e; return nullptr; }
     }
+    // [cuda-sched] before any context exists, after the guard (a refused start creates none on another server's card)
+    qe_cuda_sched_init(devices && *devices ? devices : "0,1,2", "qflash");
     // (FLASH_KV=ram needs TP. 4 cards under auto: refused here, before anything is built, when the driver already rules out
     // peer access; the data check can still end it at the pick)
     if (!forced && e->ng == kMaxTp && kv_ram_mode() && !driver_peer_all(e->devs)) {

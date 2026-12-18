@@ -17,6 +17,20 @@
 // 27B's decode steps (measured: still about a core in nvcuda64.dll per decoding thread), the event's own flag does
 inline unsigned qe_cuda_wait_event_flags() { return env_int("QE_CUDA_BLOCKING_SYNC", 0) ? cudaEventBlockingSync : 0u; }
 
+// [wddm-flush] Windows (WDDM) batches a context's launches and hands them to the card only when the batch fills or the host
+// synchronizes with / queries one of its streams. With 2+ cards a rank the host never waits on can keep its launches in
+// the batch while another rank spins in a collective waiting for them (measured on Windows, 2 cards without P2P: rank 1
+// idle at 0 % with its whole step launched, rank 0 at 100 % until the collective watchdog, whichever card was rank 1).
+// A query of the stream after the launches submits them without waiting. QE_WDDM_FLUSH: on by default on Windows.
+inline bool qe_wddm_flush_on() {
+#ifdef _WIN32
+    static const bool on = env_int("QE_WDDM_FLUSH", 1) != 0;
+#else
+    static const bool on = env_int("QE_WDDM_FLUSH", 0) != 0;
+#endif
+    return on;
+}
+
 inline void qe_cuda_sched_init(const char* devices, const char* tag) {
     if (env_int("QE_CUDA_BLOCKING_SYNC", 0) == 0) return;
     std::stringstream ss(devices && *devices ? devices : "0");

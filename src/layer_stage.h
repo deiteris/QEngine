@@ -63,8 +63,12 @@ public:
         cap_ = cap;
         bytes_ = tot;
         for (int s = 0; s < kSlots; s++) {
-            CHECK(cudaHostAlloc((void**)&buf_[s], cap, cudaHostAllocPortable) == cudaSuccess,
-                  "layer stage: no pinned host memory for the %d x %.0f MB staging buffers", kSlots, cap / 1e6);
+            if (cudaHostAlloc((void**)&buf_[s], cap, cudaHostAllocPortable) != cudaSuccess) {
+                (void)cudaGetLastError();
+                fprintf(stderr, "qengine: not enough host RAM: %d x %.0f MB of pinned staging for the layer weights\n", kSlots,
+                        cap / 1e6);
+                qe_load_oom_exit("not enough host RAM for the load's staging buffers");
+            }
         }
         fd_ = ::open(path.c_str(), O_RDONLY | O_DIRECT);
 #ifdef _WIN32
@@ -103,7 +107,7 @@ public:
         if (fd_ >= 0 && fd_ != fdb_) ::close(fd_);
         if (fdb_ >= 0) ::close(fdb_);
         fd_ = fdb_ = -1;
-        printf("load: layer weights %.1f GB read %s in %.1f s (%.2f GB/s, %d x %.0f MB pinned staging)%s\n", bytes_ / 1e9,
+        printf("load: layer weights %.1f GB read %s, %.1f s of reads (%.2f GB/s, %d x %.0f MB pinned staging)%s\n", bytes_ / 1e9,
                direct_ ? "with direct I/O (no page cache)" : "buffered (the file refused direct I/O)", read_s_,
                read_s_ > 0 ? read_bytes_ / 1e9 / read_s_ : 0.0, kSlots, cap_ / 1e6,
                retried_ ? " (some reads retried buffered)" : "");
@@ -123,7 +127,6 @@ private:
     };
 
     void run() {
-        const auto r0 = std::chrono::steady_clock::now();
         for (int i = 0; i < (int)plans_.size(); i++) {
             const int s = i % kSlots;
             if (i >= kSlots) {  // the slot's previous layer: every card done with it
@@ -148,14 +151,15 @@ private:
             staged_ = i + 1;
             cv_.notify_all();
         }
-        read_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - r0).count();
     }
     // file [r.b, r.e) into dst; bytes past data_end may be missing (the file ends inside the last aligned unit)
     void read_range(const Range& r, char* dst, unsigned long long data_end) {
         const size_t len = (size_t)(r.e - r.b);
         for (size_t o = 0; o < len;) {
             const size_t n = std::min(len - o, kChunk);
+            const auto t0 = std::chrono::steady_clock::now();
             ssize_t got = ::pread(fd_, dst + o, n, (off_t)(r.b + o));
+            read_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
             if (got < 0 && fd_ != fdb_) {  // (a direct read the volume refused: the buffered descriptor, as the disk tier's retry)
                 retried_ = true;
@@ -170,6 +174,12 @@ private:
             }
             o += (size_t)got;
             read_bytes_ += (size_t)got;
+            // the tensors' bytes are in: the rest of the 4 KB unit is padding (a short read ends at the end of the file,
+            // and an unbuffered Windows handle refuses the misaligned read that would follow with EINVAL)
+            if (r.b + o >= data_end) {
+                memset(dst + o, 0, len - o);
+                break;
+            }
         }
     }
 

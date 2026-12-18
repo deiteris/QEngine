@@ -484,6 +484,7 @@ public:
 
     int rank, device;
     cudaStream_t stream = nullptr;
+    void submit_launches();  // [wddm-flush] a query of each of this card's streams (hands batched launches to the card)
     int *pos_ = nullptr, *tokens_ = nullptr, *out_tok_ = nullptr;  // device
     float* logits_ = nullptr;
     size_t weight_bytes = 0, cache_bytes = 0;
