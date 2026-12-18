@@ -43,9 +43,6 @@ models:
     concurrencyLimit: 16
     filters:
       stripParams: "${QE_STRIP}"
-      setParams:
-        # only when the client sends none: a client's own chat_template_kwargs stay (a whole-object set replaced them)
-        "chat_template_kwargs.preserve_thinking?": false
     ttl: 31536000
 
   # @profile qe-q4-2c-768k cards=2
@@ -67,9 +64,6 @@ models:
     concurrencyLimit: 16
     filters:
       stripParams: "${QE_STRIP}"
-      setParams:
-        # only when the client sends none: a client's own chat_template_kwargs stay (a whole-object set replaced them)
-        "chat_template_kwargs.preserve_thinking?": false
     ttl: 31536000
 
   # @profile qe-q4-tp2-1m cards=2
@@ -92,9 +86,6 @@ models:
     concurrencyLimit: 16
     filters:
       stripParams: "${QE_STRIP}"
-      setParams:
-        # only when the client sends none: a client's own chat_template_kwargs stay (a whole-object set replaced them)
-        "chat_template_kwargs.preserve_thinking?": false
     ttl: 31536000
 
   # @profile qe-q4-rep-262k cards=2
@@ -116,9 +107,6 @@ models:
     concurrencyLimit: 32
     filters:
       stripParams: "${QE_STRIP}"
-      setParams:
-        # only when the client sends none: a client's own chat_template_kwargs stay (a whole-object set replaced them)
-        "chat_template_kwargs.preserve_thinking?": false
     ttl: 31536000
 
   # @profile qe-fn-2c-262k cards=2
