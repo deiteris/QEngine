@@ -75,7 +75,10 @@ struct In {
     // adapters' non-local (system memory) budget: past it cudaHostRegister / the next driver call fail with out of memory
     // (2 cards: the archive pool stopped at 22.4 GB next to 85.5 GB pinned at start, then cudaMemGetInfo failed). What is
     // pinned (experts, the pinned n-gram table, the KV pool in RAM, the engine's buffers, the archive + prefixes) must fit
-    // it; the RAM margin does not apply to it (it is not host RAM).
+    // it; the RAM margin does not apply to it (it is not host RAM). Not only portable buffers: a pin registered for one card
+    // (cudaHostRegister without Portable, in that card's context) counts on every card too (measured, Windows 10, 2 cards:
+    // the 20.8 GB Qwen4 n-gram table registered for the first card only showed as 22.2 + 22.2 GB "GPU Process Memory\Shared
+    // Usage", and the load failed at 26.6 + 26.6 GB against a 50.5 GB budget with 25 GB of commit still free).
     double pin_cap = 0;
 };
 
