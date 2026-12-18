@@ -438,8 +438,17 @@ static bool kv1_dec(int rows) {
 }
 static int qd_mint(int rows, int splits) {
     static const int v = env_int("FLASH_ATTN_DMIN", 16);
-    static int nsm = 0;
-    if (!nsm) { int d; CUDA_CHECK(cudaGetDevice(&d)); CUDA_CHECK(cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, d)); }
+    // the SM count of the card this rank's thread launches on (one shared value held the first card's count for every card:
+    // on mixed cards, e.g. 82 + 66 SMs, one card took the other's threshold; and its lazy fill raced between the threads)
+    static std::atomic<int> nsm_dev[64];
+    int d;
+    CUDA_CHECK(cudaGetDevice(&d));
+    CHECK(d >= 0 && d < 64, "qd_mint: device %d", d);
+    int nsm = nsm_dev[d].load(std::memory_order_relaxed);
+    if (!nsm) {
+        CUDA_CHECK(cudaDeviceGetAttribute(&nsm, cudaDevAttrMultiProcessorCount, d));
+        nsm_dev[d].store(nsm, std::memory_order_relaxed);
+    }
     // FLASH_ATTN_CHUNK=1 (opt-in, [qfn-boot-det] M1, [qfn-n8-md5]): fewer blocks with the keys still cut into the `splits` ranges of
     // a one-wave launch (negative mint: k_qsa_dec chunks), so a row's attention does not depend on the launch size
     // (full batch invariance; n=8 +2.6 % ms/step, server agent c=8 -8.6 % tok/s, user decision 2026-11-06: off by default, on in the md5 gates)

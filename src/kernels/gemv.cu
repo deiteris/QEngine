@@ -1573,7 +1573,8 @@ void gemv_w4h_early(const W4& w, const __half* xh, int ldx, float* y, int ldy, i
     const int S = depth / 10, D = depth % 10;  // depth = 10 * smem-staged groups + register groups
 #define QE_E(D_, S_) do { if (xcg) QE_E3(D_, S_, true); else QE_E3(D_, S_, false); } while (0)
 #define QE_E3(D_, S_, X_) do { const size_t sm = (size_t)nw * (S_) * 64 * 16; \
-        static bool once = false; if (!once) { once = true; CUDA_CHECK(cudaFuncSetAttribute(gemv_w4h_early_kernel<D_, S_, X_>, cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024)); } \
+        static std::atomic<unsigned long long> opted{0}; int dv_ = 0; CUDA_CHECK(cudaGetDevice(&dv_)); /* per card: the attribute is the current device's */ \
+        if (!(opted.load() & (1ull << dv_))) { CUDA_CHECK(cudaFuncSetAttribute(gemv_w4h_early_kernel<D_, S_, X_>, cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024)); opted.fetch_or(1ull << dv_); } \
         gemv_w4h_early_kernel<D_, S_, X_><<<tiles, nw * 32, sm, st>>>(w.q, w.s, w.k, xh, ldx, y, ldy, m, flag, epoch, idx, w.glu, yh, ldyh, fa, far != nullptr); } while (0)
     if (S == 0) {
         if (D <= 1) QE_E(1, 0);
