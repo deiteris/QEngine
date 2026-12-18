@@ -21,7 +21,6 @@ macros:
   QE_SRV: >-
     ${QE_PY} ${QE_APP} --host 127.0.0.1 --port ${PORT} --metrics-host 127.0.0.1 --metrics-port {{METRICS_PORT}}
   QE_STOP: taskkill /F /T /PID ${PID}
-  QE_STRIP: "temperature,top_p,top_k,min_p,presence_penalty,repetition_penalty"
 
 models:
   # @profile qe-q4-262k cards=1
@@ -35,14 +34,13 @@ models:
       - "CUDA_VISIBLE_DEVICES={{GPU1}}"
       - "QE_LIB={{ROOT}}/build/qflash_q35.dll"
       - "FLASH_MAX_SEQS={{SLOTS}}"
+      - "FLASH_ARCHIVE_HEADROOM_GB=2"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-q4-low-262k=low,qe-q4-xhigh-262k=xhigh,qe-q4-off-262k=none"
       - "QE_SAMPLING_THINKING=temperature=0.6,top_p=0.95,top_k=20"
       - "QE_SAMPLING_NON_THINKING=temperature=0.7,top_p=0.8,top_k=20"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-q4-2c-768k cards=2
@@ -56,14 +54,13 @@ models:
       - "CUDA_VISIBLE_DEVICES={{GPU2}}"
       - "QE_LIB={{ROOT}}/build/qflash_q35.dll"
       - "FLASH_MAX_SEQS={{SLOTS}}"
+      - "FLASH_ARCHIVE_HEADROOM_GB=2"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-q4-2c-low-768k=low,qe-q4-2c-xhigh-768k=xhigh,qe-q4-2c-off-768k=none"
       - "QE_SAMPLING_THINKING=temperature=0.6,top_p=0.95,top_k=20"
       - "QE_SAMPLING_NON_THINKING=temperature=0.7,top_p=0.8,top_k=20"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-q4-tp2-1m cards=2
@@ -77,6 +74,7 @@ models:
       - "CUDA_VISIBLE_DEVICES={{GPU2}}"
       - "QE_LIB={{ROOT}}/build/qflash_q35.dll"
       - "FLASH_MAX_SEQS={{SLOTS}}"
+      - "FLASH_ARCHIVE_HEADROOM_GB=2"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "FLASH_PAR=tp"
@@ -84,8 +82,6 @@ models:
       - "QE_SAMPLING_THINKING=temperature=0.6,top_p=0.95,top_k=20"
       - "QE_SAMPLING_NON_THINKING=temperature=0.7,top_p=0.8,top_k=20"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-q4-rep-262k cards=2
@@ -99,14 +95,13 @@ models:
       - "CUDA_VISIBLE_DEVICES={{GPU2}}"
       - "QE_LIB={{ROOT}}/build/qflash_q35.dll"
       - "FLASH_MAX_SEQS={{SLOTS}}"
+      - "FLASH_ARCHIVE_HEADROOM_GB=2"
       - "HOME={{DATA}}"
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-q4-rep-low-262k=low,qe-q4-rep-xhigh-262k=xhigh,qe-q4-rep-off-262k=none"
       - "QE_SAMPLING_THINKING=temperature=0.6,top_p=0.95,top_k=20"
       - "QE_SAMPLING_NON_THINKING=temperature=0.7,top_p=0.8,top_k=20"
     concurrencyLimit: 32
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-fn-2c-262k cards=2
@@ -125,8 +120,6 @@ models:
       - "QE_EFFORT_BY_MODEL=qe-fn-2c-low-262k=low,qe-fn-2c-xhigh-262k=xhigh,qe-fn-2c-off-262k=none"
       - "FLASH_PFB_BIG=10240"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-fn-3c-262k cards=3
@@ -145,8 +138,6 @@ models:
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-fn-3c-low-262k=low,qe-fn-3c-xhigh-262k=xhigh,qe-fn-3c-off-262k=none"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-27b-120k cards=1
@@ -169,8 +160,6 @@ models:
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-27b-low-120k=low,qe-27b-xhigh-120k=xhigh,qe-27b-off-120k=none"
     concurrencyLimit: 8
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-27b-2c-262k cards=2
@@ -192,8 +181,6 @@ models:
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-27b-2c-low-262k=low,qe-27b-2c-xhigh-262k=xhigh,qe-27b-2c-off-262k=none"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
 
   # @profile qe-27b-3c-262k cards=3
@@ -216,6 +203,4 @@ models:
       - "PYTHONUTF8=1"
       - "QE_EFFORT_BY_MODEL=qe-27b-3c-low-262k=low,qe-27b-3c-xhigh-262k=xhigh,qe-27b-3c-off-262k=none"
     concurrencyLimit: 16
-    filters:
-      stripParams: "${QE_STRIP}"
     ttl: 31536000
