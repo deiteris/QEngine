@@ -4,6 +4,7 @@ Windows: through launcher/qengine.ps1 (the same checks, config and hidden start 
 without a console window. Elsewhere (development): QE_PANEL_START_CMD is started as the server and stopped by its PID.
 """
 import http.client
+import io
 import json
 import os
 import re
@@ -44,8 +45,8 @@ def _get(url, timeout=1.5, accept="application/json"):
         c.sock.settimeout(timeout)
         c.request("GET", u.path + ("?" + u.query if u.query else ""), headers={"Accept": accept})
         r = c.getresponse()
-        if r.status >= 400:
-            raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, None)
+        if r.status >= 400:  # (the body stays readable: llama-swap's reason for a failed load)
+            raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, io.BytesIO(r.read()))
         return r.read()
     finally:
         c.close()

@@ -231,9 +231,6 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
     try {
         Engine* en = new Engine(model_dir, devs, max_t, w);
         en->decode_calibrate();  // QE_DECODE_COMM=auto: the decode collectives' path by real decode steps
-#ifdef _WIN32
-        qe_hostmem::win_cards_loaded() = true;  // [win-commit] (the cards are filled)
-#endif
         en->archive_wait();      // [q27-perf] the archive pool pinned before the first request (engine.h)
         return en;
     } catch (std::runtime_error& ex) {  // a refused steering vector (QE_STEER / QE_STEER_DIR): no engine

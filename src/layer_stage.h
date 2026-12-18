@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "common.h"
+#include "host_mem.h"
 #include "safetensors.h"
 
 // [q27-dio-load] path opened for qe_read_file_range: *fd direct (O_DIRECT; on Windows FILE_FLAG_NO_BUFFERING, compat/win)
@@ -121,8 +122,8 @@ public:
         for (int s = 0; s < kSlots; s++) {
             if (cudaHostAlloc((void**)&buf_[s], cap, cudaHostAllocPortable) != cudaSuccess) {
                 (void)cudaGetLastError();
-                fprintf(stderr, "qengine: not enough host RAM: %d x %.0f MB of pinned staging for the layer weights\n", kSlots,
-                        cap / 1e6);
+                fprintf(stderr, "qengine: not enough host RAM: %d x %.0f MB of pinned staging for the layer weights.%s\n", kSlots,
+                        cap / 1e6, qe_hostmem::shortage_hint().c_str());
                 qe_load_oom_exit("not enough host RAM for the load's staging buffers");
             }
         }

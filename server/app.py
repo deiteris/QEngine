@@ -302,7 +302,13 @@ def hard_exit_guard(after_s, code=75):
     t.start()
     if sys.platform == "win32":  # [win] no select() on a pipe, no SIGKILL: the watcher waits on this process's handle
         src = ("import ctypes, sys\n"
+               "from ctypes import wintypes as w\n"
                "k = ctypes.windll.kernel32\n"
+               "k.OpenProcess.restype = w.HANDLE\n"
+               "k.OpenProcess.argtypes = (w.DWORD, w.BOOL, w.DWORD)\n"
+               "k.WaitForSingleObject.restype = w.DWORD\n"
+               "k.WaitForSingleObject.argtypes = (w.HANDLE, w.DWORD)\n"
+               "k.TerminateProcess.argtypes = (w.HANDLE, w.UINT)\n"
                "h = k.OpenProcess(0x00100001, False, int(sys.argv[1]))\n"  # SYNCHRONIZE | PROCESS_TERMINATE
                "if h and k.WaitForSingleObject(h, int(float(sys.argv[2]) * 1000)) == 0x102:\n"  # WAIT_TIMEOUT: still runs
                "    k.TerminateProcess(h, int(sys.argv[3]))\n")

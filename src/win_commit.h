@@ -24,6 +24,7 @@ inline void qe_win_commit_init(const char* devices, const char* tag) {
         }
         if (std::find(bus.begin(), bus.end(), b) == bus.end()) bus.push_back(b);  // (a card listed twice counts once)
     }
+    qe_hostmem::win_cards_loaded() = false;  // (a later engine in this process loads again)
     const bool ok = !bus.empty() && qe_hostmem::set_win_cards(bus);
     const double gb = 1e9, lim = (double)(qe_hostmem::meminfo_kb("CommitLimit") << 10) / gb,
                  cav = (double)(qe_hostmem::meminfo_kb("CommitAvailable") << 10) / gb,

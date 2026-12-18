@@ -198,7 +198,7 @@ char* pin_host_file(const std::string& path, size_t off, size_t n, const void* s
     // killer would end the process: a clear stop instead (host_mem.h: MemAvailable; of the other load threads' pins in
     // flight only the part they have not touched yet counts, MemAvailable already lacks the rest: L9, review H1)
     qe_hostmem::PinCharge charge(cap);
-    if (const size_t av = qe_hostmem::pin_available(); !qe_hostmem::pin_fits(av, cap, charge.others())) {
+    if (const size_t av = qe_hostmem::pin_available(); !qe_hostmem::pin_fits_now(cap, charge.others())) {
         fprintf(stderr, "qflash: not enough host RAM: %.1f GB of pinned host memory needed now (+ %.1f GB still to come from "
                 "other load threads), %.1f GB available. Free host RAM, add RAM, or use more cards (they keep more experts in "
                 "VRAM). Largest processes: %s%s\n", cap / 1e9, charge.others() / 1e9, av / 1e9, qe_hostmem::top_rss(4).c_str(),
@@ -357,7 +357,7 @@ char* pin_host(const void* src, size_t n, int threads, bool chunked, const std::
     qe_hostmem::PinCharge charge(cap);
     // (FLASH_TEST_TP_RAM_STOP=1, test only: this stop with the auto fallback armed)
     static const bool test_ram_stop = env_int("FLASH_TEST_TP_RAM_STOP", 0) != 0;
-    if (const size_t av = qe_hostmem::pin_available(); !qe_hostmem::pin_fits(av, cap, charge.others()) || (test_ram_stop && qe_load_oom_fallback_armed())) {
+    if (const size_t av = qe_hostmem::pin_available(); !qe_hostmem::pin_fits_now(cap, charge.others()) || (test_ram_stop && qe_load_oom_fallback_armed())) {
         fprintf(stderr, "qflash: not enough host RAM: %.1f GB of pinned host memory needed now (+ %.1f GB still to come from "
                 "other load threads), %.1f GB available. Free host RAM, add RAM, or use more cards (they keep more experts in "
                 "VRAM). Largest processes: %s%s\n", cap / 1e9, charge.others() / 1e9, av / 1e9, qe_hostmem::top_rss(4).c_str(),

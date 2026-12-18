@@ -99,7 +99,15 @@ told about later previews.
   (the limit is the RAM plus the pagefiles), although it uses no RAM. With a small pagefile the commit can run out while
   the RAM still looks free. The engines count it: their memory guards (archive, pinned prefixes, the n-gram table, the
   host-RAM plan) use the lesser of the free RAM and the free commit less the graphics memory they can still allocate
-  (start-up line `host memory: ... commit ... free of ...`). A larger pagefile raises the commit limit.
+  (start-up line `host memory: ... commit ... free of ...`). A larger pagefile raises the commit limit. They count the
+  pagefile's current size: a system-managed pagefile grows only near the limit, which the guards stay away from, so a
+  fixed size gives the engines the room from the start.
+- The launcher's llama-swap profiles pass requests through unchanged: a client's sampling values (`temperature`,
+  `top_p`, ...) and `chat_template_kwargs` (`preserve_thinking`, `reasoning_effort`, `enable_thinking`) reach the model;
+  the server's per-profile sampling values apply only when a request has none. With Qwen4-35B-A3B, a client that sends
+  earlier replies' reasoning back with `preserve_thinking: true` (opencode's interleaved `reasoning_content`) continues
+  each new message from the cached state; with `false` the template drops the reasoning before the last user message, and
+  everything after the previous user message is computed again.
 
 - 2.2: Qwen4-35B-A3B with experts read from disk when host RAM is short, and on two small cards, use the same code on
   Windows, but I have tested both on Linux only so far. The 27B GEMM tuning table is kept in `.cache\qengine` inside

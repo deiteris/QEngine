@@ -199,30 +199,31 @@ inline size_t win_vram_free() {
     }
     return f;
 }
-// total VRAM of the engine's cards (bytes)
-inline size_t win_vram_total() {
+// the engine's cards are filled (the 27B after its KV pool, Flash at qe_create's end): from now on their free VRAM is no longer
+// counted against the commit. What
+// the engine still allocates there is small (graphs, workspaces, lazy slot blocks) and the margin holds it, while the free
+// VRAM left after the load is mostly never taken (measured: 9.7 GiB free on the RTX 3090 with the 27B on 2 cards, 262K)
+inline std::atomic<bool>& win_cards_loaded() {
+    static std::atomic<bool> b{false};
+    return b;
+}
+// VRAM of the engine's cards: total, or (used) what is allocated on them (bytes)
+inline size_t win_vram(bool used) {
     struct Mem { unsigned long long total, free, used; };  // nvmlMemory_t
     detail::WinCards& w = detail::win_cards();
     std::lock_guard<std::mutex> l(w.mu);
     size_t t = 0;
     for (void* d : w.dev) {
         Mem m{};
-        if (w.mem(d, &m) == 0) t += (size_t)m.total;
+        if (w.mem(d, &m) == 0) t += (size_t)(used ? m.total - m.free : m.total);
     }
     return t;
 }
-// the host-RAM plans' size cap (host_budget.h In::commit_cap): the commit limit less the cards' VRAM, charged to commit once
-// the engine has filled them (bytes, >= 1; 0: not readable)
+// the host-RAM plans' size cap (host_budget.h In::commit_cap): the commit limit less the cards' VRAM charged to commit, all of
+// it while the engine loads, after the load what is allocated (bytes, >= 1; 0: not readable)
 inline size_t win_commit_cap() {
-    const size_t c = meminfo_kb("CommitLimit") << 10, v = win_vram_total();
+    const size_t c = meminfo_kb("CommitLimit") << 10, v = win_vram(win_cards_loaded().load());
     return !c ? 0 : c > v ? c - v : 1;
-}
-// the engine's load is done (qe_create's end): from now on the cards' free VRAM is no longer counted against the commit. What
-// the engine still allocates there is small (graphs, workspaces, lazy slot blocks) and the margin holds it, while the free
-// VRAM left after the load is mostly never taken (measured: 9.7 GiB free on the RTX 3090 with the 27B on 2 cards, 262K)
-inline std::atomic<bool>& win_cards_loaded() {
-    static std::atomic<bool> b{false};
-    return b;
 }
 // the commit's room for host memory (bytes, >= 1; 0: not readable)
 inline size_t win_commit_room() {
@@ -327,6 +328,19 @@ inline size_t margin() {
 
 // what a pin may take now: MemAvailable, capped by this process's cgroup limit (past it the cgroup's OOM killer ends the load)
 inline size_t pin_available() { return available(true); }  // (available() includes the cgroup limit)
+
+// a pin of cap bytes fits now next to the untouched rest of the other pins in flight (others). [win-commit] Windows: RAM
+// counts a pin as it is touched, the commit at its allocation (posix_memalign = _aligned_malloc commits the whole block), so
+// the others' untouched bytes are already missing from the commit's room: each limit is checked on its own terms
+inline bool pin_fits_now(size_t cap, size_t others) {
+#ifdef _WIN32
+    if (!override_env()) {
+        const size_t room = win_commit_room();
+        return pin_fits(meminfo_kb("MemAvailable") << 10, cap, others) && (!room || pin_fits(room, cap, 0));
+    }
+#endif
+    return pin_fits(pin_available(), cap, others);
+}
 
 // bytes the archive may still take from the host (0 at or below the margin)
 inline size_t headroom(bool fresh = false) {

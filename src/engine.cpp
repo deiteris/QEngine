@@ -232,8 +232,8 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
             cudaGetLastError();
             if (i == 0)
                 fprintf(stderr, "qengine: pinning the embeddings (%.2f GB): out of host memory (MemAvailable %.1f GB); "
-                                "retrying for up to %d s; largest processes: %s\n", emb.nbytes / 1e9,
-                        qe_hostmem::available(true) / 1e9, wait_s, qe_hostmem::top_rss().c_str());
+                                "retrying for up to %d s; largest processes: %s%s\n", emb.nbytes / 1e9,
+                        qe_hostmem::available(true) / 1e9, wait_s, qe_hostmem::top_rss().c_str(), qe_hostmem::shortage_hint().c_str());
             sleep(1);
             e = cudaHostAlloc(&embed_, emb.nbytes, cudaHostAllocMapped | cudaHostAllocPortable);
         }
@@ -364,7 +364,7 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
             size_t tot = 0;
             for (auto& w : workers_) tot += w->h4_pin_bytes();
             const char* why = nullptr;
-            if (!qe_hostmem::pin_fits(qe_hostmem::available(true), tot, qe_hostmem::pin_untouched().load()))
+            if (!qe_hostmem::pin_fits_now(tot, qe_hostmem::pin_untouched().load()))
                 why = "MemAvailable does not hold";
             else
                 for (auto& w : workers_)
@@ -401,6 +401,11 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
                 workers_[r]->set_xchg_peerH(j, peer.xchg_bufH(), peer.xchg_flagsH());  // (null without host candidates)
             }
     plan_slots(max_t);
+#ifdef _WIN32
+    // [win-commit] the cards are filled (weights, the drafter, the KV pool): from here the host-RAM plan and the archive /
+    // snapshot pinners count the free commit only (their start-up checks must not hold back by the VRAM left free)
+    qe_hostmem::win_cards_loaded() = true;
+#endif
     // snapshot store (pinned host, ~151 MB per entry on the 27B, all cards together): 4 per sequence slot, at least 32;
     // up to 8 per slot while they take at most 8 % of the host's RAM. A prefill takes about 5 states (periodic, tail,
     // divergence, end); with 32 entries 8 agent conversations dropped each other's last usable state before their next
