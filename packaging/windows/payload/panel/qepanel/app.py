@@ -145,13 +145,13 @@ EFFORTS = {
 }
 
 
-def chat_models():
-    """Profiles of ready models that fit this machine, as {id, label, name, efforts}."""
+def chat_models(status):
+    """Profiles of ready models that fit this machine, as {id, label, name, efforts}. status: control.status()."""
     s = load_settings()
     states = _states(s)
     facts = hw.probe()
     models, _ = cat.evaluate(facts, s, get_catalog(), states)
-    listed = control.status(s)["models"]
+    listed = status["models"]
     # [#134] the launcher serves config.user.yaml as it is when it exists, so a profile it defines (even under a
     # built-in id) runs what that file says, not the model picked on the Models page: label those from the file below
     prof = user_profiles(user_config()) if listed and os.path.isfile(user_config()) else {}
@@ -301,7 +301,7 @@ def api_connect():
     s = load_settings()
     st = control.status(s)
     names = []
-    for c in chat_models():
+    for c in chat_models(st):
         aliases = (c.get("aliases") or {}) if c.get("custom") else effort_aliases(c["id"])
         names.append({"id": c["id"], "label": c["label"], "aliases": aliases,
                       "efforts": c["efforts"]})
@@ -491,7 +491,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/server/logs":
             return self._send(200, control.logs(s))
         if path == "/api/chat/models":
-            return self._send(200, {"models": chat_models(), "server": control.status(s)})
+            st = control.status(s)
+            return self._send(200, {"models": chat_models(st), "server": st})
         if path == "/api/connect":
             return self._send(200, api_connect())
         if path == "/api/monitor":

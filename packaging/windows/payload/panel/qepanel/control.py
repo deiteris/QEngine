@@ -3,6 +3,7 @@
 Windows: through launcher/qengine.ps1 (the same checks, config and hidden start as the 'qengine' command), run
 without a console window. Elsewhere (development): QE_PANEL_START_CMD is started as the server and stopped by its PID.
 """
+import http.client
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .util import IS_WIN, ROOT, data_dir, log_dir, swap_base
@@ -24,10 +26,29 @@ _load = {"model": "", "state": "", "error": "", "explain": "", "at": 0}
 _load_log0 = {"text": ""}     # llama-swap's log when the load began (the explanation reads only what came after)
 
 
+# the connect to llama-swap / the model server (both on 127.0.0.1): Windows refuses a connect to a port nothing listens on
+# only after about 2 s (measured 2.0-2.2 s on Windows 10; Linux refuses at once), so each status poll of a stopped server
+# waited its whole timeout (/api/server 1.5 s, /api/monitor 2.5 s). A loopback connect to a listening port takes well
+# under a millisecond; the response keeps the caller's timeout
+_CONNECT_S = 0.2
+
+
 def _get(url, timeout=1.5, accept="application/json"):
-    req = urllib.request.Request(url, headers={"Accept": accept})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    u = urllib.parse.urlsplit(url)
+    c = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=min(timeout, _CONNECT_S))
+    try:
+        try:
+            c.connect()
+        except OSError as e:
+            raise urllib.error.URLError(e)
+        c.sock.settimeout(timeout)
+        c.request("GET", u.path + ("?" + u.query if u.query else ""), headers={"Accept": accept})
+        r = c.getresponse()
+        if r.status >= 400:
+            raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, None)
         return r.read()
+    finally:
+        c.close()
 
 
 def metrics_base(settings):
