@@ -201,7 +201,8 @@ char* pin_host_file(const std::string& path, size_t off, size_t n, const void* s
     if (const size_t av = qe_hostmem::pin_available(); !qe_hostmem::pin_fits(av, cap, charge.others())) {
         fprintf(stderr, "qflash: not enough host RAM: %.1f GB of pinned host memory needed now (+ %.1f GB still to come from "
                 "other load threads), %.1f GB available. Free host RAM, add RAM, or use more cards (they keep more experts in "
-                "VRAM). Largest processes: %s\n", cap / 1e9, charge.others() / 1e9, av / 1e9, qe_hostmem::top_rss(4).c_str());
+                "VRAM). Largest processes: %s%s\n", cap / 1e9, charge.others() / 1e9, av / 1e9, qe_hostmem::top_rss(4).c_str(),
+                qe_hostmem::shortage_hint().c_str());
         fflush(stderr);
         // ([small-fix] not where a device out-of-memory throws: a host-RAM stop is no case for a lower VRAM fit)
         if (!g_load_oom_throw) qe_load_oom_fallback();  // (FLASH_PAR=auto on 4 cards picked tp: restart in pp)
@@ -359,7 +360,8 @@ char* pin_host(const void* src, size_t n, int threads, bool chunked, const std::
     if (const size_t av = qe_hostmem::pin_available(); !qe_hostmem::pin_fits(av, cap, charge.others()) || (test_ram_stop && qe_load_oom_fallback_armed())) {
         fprintf(stderr, "qflash: not enough host RAM: %.1f GB of pinned host memory needed now (+ %.1f GB still to come from "
                 "other load threads), %.1f GB available. Free host RAM, add RAM, or use more cards (they keep more experts in "
-                "VRAM). Largest processes: %s\n", cap / 1e9, charge.others() / 1e9, av / 1e9, qe_hostmem::top_rss(4).c_str());
+                "VRAM). Largest processes: %s%s\n", cap / 1e9, charge.others() / 1e9, av / 1e9, qe_hostmem::top_rss(4).c_str(),
+                qe_hostmem::shortage_hint().c_str());
         fflush(stderr);
         // ([small-fix] not where a device out-of-memory throws: a host-RAM stop is no case for a lower VRAM fit)
         if (!g_load_oom_throw) qe_load_oom_fallback();  // (FLASH_PAR=auto on 4 cards picked tp: restart in pp)

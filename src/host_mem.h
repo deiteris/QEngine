@@ -231,6 +231,22 @@ inline size_t win_commit_room() {
 }
 #endif
 
+// [win-commit] the shortage messages' tail: on Windows where the commit binds, what binds and the remedy ("" otherwise)
+inline std::string shortage_hint() {
+#ifdef _WIN32
+    const size_t ram = meminfo_kb("MemAvailable") << 10, c = meminfo_kb("CommitAvailable") << 10,
+                 v = win_cards_loaded().load() ? 0 : win_vram_free();
+    if (!c || c - std::min(c, v) >= ram) return "";
+    char b[400];
+    snprintf(b, sizeof b, " Here the Windows commit binds, not the RAM: %.1f GB of commit free, %.1f GB of it for the graphics memory "
+             "still to be allocated (WDDM charges it to commit), %.1f GB of RAM free. A larger pagefile raises the commit limit.",
+             c / 1e9, std::min(c, v) / 1e9, ram / 1e9);
+    return b;
+#else
+    return "";
+#endif
+}
+
 // MemAvailable in bytes (cached for 100 ms unless `fresh`); Windows: the lesser of it and the commit's room ([win-commit])
 inline size_t available(bool fresh = false) {
     const char* ov = override_env();
