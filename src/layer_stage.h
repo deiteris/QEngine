@@ -27,6 +27,61 @@
 #include "common.h"
 #include "safetensors.h"
 
+// [q27-dio-load] path opened for qe_read_file_range: *fd direct (O_DIRECT; on Windows FILE_FLAG_NO_BUFFERING, compat/win)
+// where the volume allows it, else the buffered *fdb (then *fd == *fdb). Returns whether *fd is direct
+inline bool qe_open_direct(const std::string& path, int* fd, int* fdb) {
+    *fd = ::open(path.c_str(), O_RDONLY | O_DIRECT);
+#ifdef _WIN32
+    const bool direct = *fd >= 0 && qe_win_fd_is_direct(*fd);
+#else
+    const bool direct = *fd >= 0;
+#endif
+    *fdb = ::open(path.c_str(), O_RDONLY);
+    CHECK(*fdb >= 0, "load: cannot open %s", path.c_str());
+    if (*fd < 0) *fd = *fdb;
+    return direct;
+}
+inline void qe_close_direct(int fd, int fdb) {
+    if (fd >= 0 && fd != fdb) ::close(fd);
+    if (fdb >= 0) ::close(fdb);
+}
+
+// [q27-dio-load] file [b, e) into dst with fd (direct I/O: b, e and dst 4 KB-aligned), in 64 MiB reads; a read the volume
+// refuses on fd is retried on fdb (buffered; fd == fdb: none). Bytes past data_end may be missing (the file ends inside the
+// last aligned unit): zeroed. Returns the bytes read; *secs += the time in reads, *retried set on a buffered retry
+inline size_t qe_read_file_range(int fd, int fdb, const std::string& path, char* dst, unsigned long long b, unsigned long long e,
+                                 unsigned long long data_end, bool* retried, double* secs) {
+    constexpr size_t kChunk = (size_t)64 << 20;  // (llama.cpp: "works well for NVMe")
+    const size_t len = (size_t)(e - b);
+    size_t got_all = 0;
+    for (size_t o = 0; o < len;) {
+        const size_t n = std::min(len - o, kChunk);
+        const auto t0 = std::chrono::steady_clock::now();
+        ssize_t got = ::pread(fd, dst + o, n, (off_t)(b + o));
+        *secs += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (got < 0 && fd != fdb) {  // (a direct read the volume refused: the buffered descriptor, as the disk tier's retry)
+            *retried = true;
+            got = ::pread(fdb, dst + o, n, (off_t)(b + o));
+        }
+        CHECK(got >= 0, "load: read of %s at %llu failed: %s", path.c_str(), (unsigned long long)(b + o), strerror(errno));
+        if (got == 0) {  // end of the file: only inside the padding after the last tensor
+            CHECK(b + o >= data_end, "load: %s ended at %llu, expected %llu bytes", path.c_str(), (unsigned long long)(b + o), data_end);
+            memset(dst + o, 0, len - o);
+            break;
+        }
+        o += (size_t)got;
+        got_all += (size_t)got;
+        // the tensors' bytes are in: the rest of the 4 KB unit is padding (a short read ends at the end of the file, and an
+        // unbuffered Windows handle refuses the misaligned read that would follow with EINVAL)
+        if (b + o >= data_end) {
+            memset(dst + o, 0, len - o);
+            break;
+        }
+    }
+    return got_all;
+}
+
 class LayerStage {
 public:
     // st: the index of the file at `path` (the tensors' file offsets come from st.file_of); prefix(i): layer i's tensor
@@ -71,15 +126,7 @@ public:
                 qe_load_oom_exit("not enough host RAM for the load's staging buffers");
             }
         }
-        fd_ = ::open(path.c_str(), O_RDONLY | O_DIRECT);
-#ifdef _WIN32
-        direct_ = fd_ >= 0 && qe_win_fd_is_direct(fd_);
-#else
-        direct_ = fd_ >= 0;
-#endif
-        fdb_ = ::open(path.c_str(), O_RDONLY);
-        CHECK(fdb_ >= 0, "layer stage: cannot open %s", path.c_str());
-        if (fd_ < 0) fd_ = fdb_;
+        direct_ = qe_open_direct(path, &fd_, &fdb_);
         done_.assign(layers, 0);
         staged_ = 0;
         th_ = std::thread([this] { run(); });
@@ -105,8 +152,7 @@ public:
             if (buf_[s]) cudaFreeHost(buf_[s]);
             buf_[s] = nullptr;
         }
-        if (fd_ >= 0 && fd_ != fdb_) ::close(fd_);
-        if (fdb_ >= 0) ::close(fdb_);
+        qe_close_direct(fd_, fdb_);
         fd_ = fdb_ = -1;
         printf("load: layer weights %.1f GB read %s, %.1f s of reads (%.2f GB/s, %d x %.0f MB pinned staging)%s\n", bytes_ / 1e9,
                direct_ ? "with direct I/O (no page cache)" : "buffered (the file refused direct I/O)", read_s_,
@@ -116,7 +162,7 @@ public:
     }
 
 private:
-    static constexpr size_t kAlign = 4096, kChunk = (size_t)64 << 20;  // 64 MiB per read (llama.cpp: "works well for NVMe")
+    static constexpr size_t kAlign = 4096;
     static constexpr int kSlots = 2;
     struct Range { unsigned long long b, e; size_t at; };  // file [b, e) at buffer offset `at`
     struct Tensor { std::string name; TensorInfo info; size_t off; };
@@ -153,35 +199,8 @@ private:
             cv_.notify_all();
         }
     }
-    // file [r.b, r.e) into dst; bytes past data_end may be missing (the file ends inside the last aligned unit)
     void read_range(const Range& r, char* dst, unsigned long long data_end) {
-        const size_t len = (size_t)(r.e - r.b);
-        for (size_t o = 0; o < len;) {
-            const size_t n = std::min(len - o, kChunk);
-            const auto t0 = std::chrono::steady_clock::now();
-            ssize_t got = ::pread(fd_, dst + o, n, (off_t)(r.b + o));
-            read_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-            if (got < 0 && fd_ != fdb_) {  // (a direct read the volume refused: the buffered descriptor, as the disk tier's retry)
-                retried_ = true;
-                got = ::pread(fdb_, dst + o, n, (off_t)(r.b + o));
-            }
-            CHECK(got >= 0, "layer stage: read of %s at %llu failed: %s", path_.c_str(), (unsigned long long)(r.b + o), strerror(errno));
-            if (got == 0) {  // end of the file: only inside the padding after the last tensor
-                CHECK(r.b + o >= data_end, "layer stage: %s ended at %llu, expected %llu bytes", path_.c_str(),
-                      (unsigned long long)(r.b + o), data_end);
-                memset(dst + o, 0, len - o);
-                break;
-            }
-            o += (size_t)got;
-            read_bytes_ += (size_t)got;
-            // the tensors' bytes are in: the rest of the 4 KB unit is padding (a short read ends at the end of the file,
-            // and an unbuffered Windows handle refuses the misaligned read that would follow with EINVAL)
-            if (r.b + o >= data_end) {
-                memset(dst + o, 0, len - o);
-                break;
-            }
-        }
+        read_bytes_ += qe_read_file_range(fd_, fdb_, path_, dst, r.b, r.e, data_end, &retried_, &read_s_);
     }
 
     std::string path_;

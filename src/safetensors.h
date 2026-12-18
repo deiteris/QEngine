@@ -66,6 +66,9 @@ public:
     // drops the page cache of every mapped file for which keep(base, size) is false (see drop_file_cache); the
     // mappings stay valid: a later read faults the page in again from the file
     PageOut page_out(const std::function<bool(const void* base, size_t size)>& keep);
+    // unmaps every file for which keep(base, size) is false and forgets its tensors (a later get() of one fails by name);
+    // returns the bytes unmapped
+    size_t release(const std::function<bool(const void* base, size_t size)>& keep);
     // drops the file pages of every tensor whose name starts with `prefix` (whole pages inside the tensors: a page shared
     // with a tensor outside the prefix stays): MADV_DONTNEED on the mapping, POSIX_FADV_DONTNEED on the file. The mapping
     // stays valid (a later read faults the page in from the file). Returns the bytes asked for.

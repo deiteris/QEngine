@@ -185,6 +185,29 @@ PageOut SafeTensors::page_out(const std::function<bool(const void* base, size_t 
     return o;
 }
 
+size_t SafeTensors::release(const std::function<bool(const void* base, size_t size)>& keep) {
+    std::vector<char> go(maps_.size());
+    for (size_t i = 0; i < maps_.size(); i++) go[i] = !keep(maps_[i].first, maps_[i].second);
+    for (auto it = tensors_.begin(); it != tensors_.end();) {
+        const int m = map_of(it->second.data);
+        if (m >= 0 && go[m]) it = tensors_.erase(it);
+        else ++it;
+    }
+    size_t n = 0, j = 0;
+    for (size_t i = 0; i < maps_.size(); i++) {
+        if (go[i]) {
+            munmap(maps_[i].first, maps_[i].second);
+            n += maps_[i].second;
+            continue;
+        }
+        maps_[j] = maps_[i];
+        paths_[j++] = paths_[i];
+    }
+    maps_.resize(j);
+    paths_.resize(j);
+    return n;
+}
+
 int SafeTensors::map_of(const void* p) const {
     for (size_t i = 0; i < maps_.size(); i++) {
         const char* b = (const char*)maps_[i].first;

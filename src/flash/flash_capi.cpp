@@ -8,6 +8,7 @@
 // again (27B QE_PREFIX_GB). Built as libqflash.so.
 #include "../env.h"
 #include "../cuda_sched.h"
+#include "expert_read.h"
 #include "../qe_log.h"
 #include "../drv_gate.h"
 #include "../disk_tier.h"
@@ -6157,6 +6158,23 @@ void* qe_create(const char* model_dir, const char* devices, int max_t, const cha
                         "(FLASH_WEIGHTS_COLD=0 keeps it)\n",
                         secs(), o.requested / 1e9, secs() - t0, (c0 - meminfo_cached()) / 1e9);
         }
+        {
+            char tg[32];
+            snprintf(tg, sizeof tg, "[qflash %.0fs]", secs());
+            xr_summary(tg);  // [q35-dio-load] (every load is done)
+        }
+        // [q35-unmap] every load (the TP ranks, the pipeline and context-parallel workers) is done: the other files' mappings
+        // (and their file handles: a model file can be replaced while the engine runs) go; their tensors are forgotten. The
+        // n-gram table's file stays mapped in every mode: a pinned table (ht points at the pinned copy) is unpinned under
+        // host-memory pressure back to the mapping, e->ng_map (ngram_unpin)
+        auto table = [e](const void* base, size_t n) {
+            const char *b = (const char*)base, *x = b + n;
+            for (const char* q : e->ng_map) if (q >= b && q < x) return true;
+            return false;
+        };
+        const size_t un = e->st.release(table) + e->mst.release(table);
+        fprintf(stderr, "[qflash %.0fs] model files: %.1f GB of mappings released, %.1f GB kept (the n-gram table's file)\n", secs(),
+                un / 1e9, e->st.mapped_bytes() / 1e9);
     }
     if (e->comm.dcal && (e->ppb || !e->comm.p2p)) {  // mode B: the stages have their own 1-card comms (review L4)
         if (e->ppb) fprintf(stderr, "[comm] decode collectives: none across cards, no calibration (pipeline mode B: its stages do not use the TP collectives)\n");

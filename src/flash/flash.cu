@@ -4,6 +4,8 @@
 #include "../idle_probe.cuh"  // [q35-idle] QE_IDLE_PROBE_SITE (empty unless QE_IDLE_PROBE)
 #include "../qe_log.h"
 #include "../drv_gate.h"
+#include "../cuda_sched.h"
+#include "expert_read.h"
 #define QE_FLASH_DEV_TU  // [q35-int6-rev L4] the one TU whose c_grp_bytes is set (flash.h)
 #include "flash.h"
 #include "pp_plan.h"
@@ -2037,23 +2039,7 @@ void Worker::load(const SafeTensors& st, const HostTables& ht, const SafeTensors
     g_s2.release();
     g_s3.release();
     g_hs.release();
-}
-
-// one layer's local expert groups; isc[e * NGRP + g]: host-backed (cold) group
-#ifndef MADV_POPULATE_READ
-#define MADV_POPULATE_READ 22
-#endif
-// the mapped expert tensors of a layer: read ahead (async) or faulted in (sync, sequential reads at the disk rate;
-// the per-group row gather alone reads the file in strided 4 KB pieces, ~1.4 GB/s when it is not cached)
-static void prefetch_experts(const SafeTensors& st, const std::string& pre, bool sync) {
-    for (const char* n : {"mlp.experts.gate_up_proj.weight_packed", "mlp.experts.gate_up_proj.weight_scale",
-                          "mlp.experts.down_proj.weight_packed", "mlp.experts.down_proj.weight_scale",
-                          "mlp.experts.gate_up_proj.weight_hi", "mlp.experts.down_proj.weight_hi"}) {  // ([q35-int6-rev L2] INT6 high bits)
-        if (!st.has(pre + n)) continue;
-        const TensorInfo& t = st.get(pre + n);
-        const uintptr_t a = (uintptr_t)t.data & ~(uintptr_t)4095, e = (uintptr_t)t.data + t.nbytes;
-        madvise((void*)a, e - a, sync ? MADV_POPULATE_READ : MADV_WILLNEED);
-    }
+    g_xr_buf.release();  // [q35-dio-load] (the expert reads' buffer)
 }
 
 // Shared expert views (mode A stage on the card of TP rank vown_, flash.h set_views): the stage's layer li (-1: the MTP
@@ -2328,8 +2314,8 @@ char* Worker::load_sh8(const SafeTensors& st, const std::string& pre, int g) {
     return rec;
 }
 #endif
+// one layer's local expert groups; isc[e * NGRP + g]: host-backed (cold) group
 void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre, const std::vector<char>& isc) {
-    prefetch_experts(st, pre, true);
 #ifdef QE_Q35
     bool sh8 = false;  // [q35-nf4] the shared expert as INT8 records (its group slots stay unused)
     L.wf = nf4_layer_format(st, pre, sh8);
@@ -2403,7 +2389,7 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
                                   sh8 ? nullptr : &T(st, sp + "down_proj.weight_packed"), sh8 ? nullptr : &T(st, sp + "down_proj.weight_scale")}};
     // staging of CH groups per batch, one record per group: gate_up rows [256][320] int32 + [256][20] f16, down
     // [2560][16] int32 + [2560][1] f16. Two pinned host + device buffers: the gather of batch j + 1 (FLASH_LOAD_THREADS
-    // threads, the small row copies out of the mapped file are the cost) overlaps the copy and repack of batch j
+    // threads, the small row copies out of the read experts are the cost) overlaps the copy and repack of batch j
     constexpr int CH = 64;
     const size_t gqw = (size_t)2 * GRP * (H / 8), gsw = (size_t)2 * GRP * (H / 128);
     const size_t dqw = (size_t)H * (GRP / 8), dsw = (size_t)H;
@@ -2442,6 +2428,28 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
                 if (probe.empty() || probe.back() != from[q]) probe.push_back(from[q]);
     }
     if (ks.empty() && probe.empty()) { g_s1.release(); return; }
+    // [q35-dio-load] the routed experts of probe and ks, read with direct I/O while the batches gather them (expert_read.h);
+    // the shared expert (one, small) is read through the mapping
+    const TensorInfo* xt[6] = {q[0][0], q[0][1], q[0][2], q[0][3], nullptr, nullptr};
+#ifdef QE_Q35
+    xt[4] = qh[0][0];
+    xt[5] = qh[0][1];
+#endif
+    const size_t xs[6] = {(size_t)2 * INTER * (H / 8) * 4, (size_t)2 * INTER * (H / 128) * 2, (size_t)H * (INTER / 8) * 4,
+                          (size_t)H * (INTER / 128) * 2, (size_t)2 * INTER * (H / 16) * 4, (size_t)H * (INTER / 16) * 4};
+    std::unique_ptr<ExpertRead> xr;
+    auto read_experts = [&] {
+        std::vector<int> ex;
+        for (const std::vector<int>* v : {&probe, &ks})
+            for (int k : *v)
+                if (k / NGRP < NE) ex.push_back(k / NGRP);
+        std::sort(ex.begin(), ex.end());
+        ex.erase(std::unique(ex.begin(), ex.end()), ex.end());
+        xr.reset();  // (a previous read: stopped and joined before its buffer is reused)
+        xr.reset(new ExpertRead);
+        xr->start(st, xt, xs, 6, NE, ex);
+    };
+    read_experts();
     const int dt_li = (int)(&L - L_.data());
     char* hbuf = g_hs.get(2 * CH * SG);
     char* dbuf = (char*)g_s1.get(2 * CH * SG);
@@ -2454,17 +2462,17 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         uint16_t* hgs = (uint16_t*)(hgq + gqw);
         int32_t* hdq = (int32_t*)(hgs + gsw);
         uint16_t* hds = (uint16_t*)(hdq + dqw);
-        const int e = k / NGRP, g = k % NGRP, sh = e == NE, ee = sh ? 0 : e;
-        const char* gq = q[sh][0]->data + (size_t)ee * 2 * INTER * (H / 8) * 4;
-        const char* gs = q[sh][1]->data + (size_t)ee * 2 * INTER * (H / 128) * 2;
+        const int e = k / NGRP, g = k % NGRP, sh = e == NE;
+        const char* gq = sh ? q[1][0]->data : xr->at(0, e);  // (the shared expert, one: from the mapping)
+        const char* gs = sh ? q[1][1]->data : xr->at(1, e);
         for (int half = 0; half < 2; half++)  // gate rows, then up rows
             for (int i = 0; i < GRP; i++) {
                 const int row = half * INTER + g * GRP + i;
                 memcpy(&hgq[(size_t)(half * GRP + i) * (H / 8)], gq + (size_t)row * (H / 8) * 4, H / 2);
                 memcpy(&hgs[(size_t)(half * GRP + i) * (H / 128)], gs + (size_t)row * (H / 128) * 2, H / 128 * 2);
             }
-        const char* dq = q[sh][2]->data + (size_t)ee * H * (INTER / 8) * 4;
-        const char* ds = q[sh][3]->data + (size_t)ee * H * (INTER / 128) * 2;
+        const char* dq = sh ? q[1][2]->data : xr->at(2, e);
+        const char* ds = sh ? q[1][3]->data : xr->at(3, e);
         for (int row = 0; row < H; row++) {
             memcpy(&hdq[(size_t)row * (GRP / 8)], dq + ((size_t)row * (INTER / 8) + g * (GRP / 8)) * 4, GRP / 2);
             hds[row] = *(const uint16_t*)(ds + ((size_t)row * (INTER / 128) + g) * 2);
@@ -2477,13 +2485,13 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         uint32_t* hgh = (uint32_t*)(hds + dsw);
         uint32_t* hdh = hgh + ghw;
         if (qh[sh][0]) {
-            const char* gh = qh[sh][0]->data + (size_t)ee * 2 * INTER * (H / 16) * 4;
+            const char* gh = sh ? qh[1][0]->data : xr->at(4, e);
             for (int dr = 0; dr < 2 * GRP; dr++) {
                 const int t = dr / 16, j = dr % 16;
                 const int row = (j < 8 ? 0 : INTER) + g * GRP + 8 * t + (j & 7);
                 memcpy(&hgh[(size_t)dr * (H / 16)], gh + (size_t)row * (H / 16) * 4, H / 4);
             }
-            const char* dh = qh[sh][1]->data + (size_t)ee * H * (INTER / 16) * 4;
+            const char* dh = sh ? qh[1][1]->data : xr->at(5, e);
             for (int row = 0; row < H; row++)
                 memcpy(&hdh[(size_t)row * (GRP / 16)], dh + ((size_t)row * (INTER / 16) + g * (GRP / 16)) * 4, GRP / 4);
         } else {
@@ -2516,6 +2524,10 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
         const int n = (int)std::min<size_t>(CH, kv.size() - j0);
         double ta = now_s();
         if (rec[bi]) CUDA_CHECK(cudaEventSynchronize(ev[bi]));  // the copy out of this host buffer is done
+        int need = -1;  // [q35-dio-load] this batch's routed experts are read (the reader goes in expert order)
+        for (int b = 0; b < n; b++)
+            if (kv[j0 + b] / NGRP < NE) need = std::max(need, kv[j0 + b] / NGRP);
+        if (need >= 0) xr->wait(need);
         g_tw += now_s() - ta, ta = now_s();
         char* hb = hbuf + bi * CH * SG;
         char* db = dbuf + bi * CH * SG;
@@ -2584,10 +2596,12 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
             ks.clear();
             for (int k = 0; k < (NE + 1) * NGRP; k++)
                 if (gm[k] >= 0 && !(sh8 && k >= NE * NGRP)) ks.push_back(k);
+            read_experts();  // (the cold groups' experts too)
         }
     }
     batches(ks, nullptr);
     CUDA_CHECK(cudaStreamSynchronize(st_));
+    xr->finish();
     for (auto& x : ev) CUDA_CHECK(cudaEventDestroy(x));
     g_s1.release();
     g_s2.release();
@@ -3476,7 +3490,8 @@ void Worker::alloc_state() {
         CUDA_CHECK(cudaMemset(aseq_, 0, 4));
         mkstream(&ackst_, cudaStreamNonBlocking, 0);
         for (auto& e : acke_) CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
-        for (auto& p2 : evr_) for (auto& e : p2) CUDA_CHECK(cudaEventCreate(&e));
+        // (spec_finish waits on these with cudaEventSynchronize: QE_CUDA_BLOCKING_SYNC=1 needs the event flag to sleep; timed)
+        for (auto& p2 : evr_) for (auto& e : p2) CUDA_CHECK(cudaEventCreateWithFlags(&e, qe_cuda_wait_event_flags()));
     }
     {  // [q35-idle] decode flag / counter waits: spin (0) or __nanosleep (1); Qwen4 default 0
 #ifdef QE_Q35
@@ -4974,12 +4989,12 @@ void Worker::load_deferred_groups() {
     for (size_t i = 0; i < ec_defer_l_.size(); i++) {
         auto& d = ec_defer_l_[i];
         small_abort_point();  // ([q4-two-small-r2fix] review L1)
-        if (i + 1 < ec_defer_l_.size()) prefetch_experts(*ec_defer_l_[i + 1].st, ec_defer_l_[i + 1].pre, false);
         load_groups(*d.st, L_[d.li], d.pre, isc[d.li]);
-        g_load_drop.done(d.st, d.pre);  // (load_groups read the mapping synchronously)
+        g_load_drop.done(d.st, d.pre);  // (load_groups is done with the layer's tensors)
     }
     ec_defer_l_.clear();
     g_hs.release();
+    g_xr_buf.release();  // [q35-dio-load] (the expert reads' buffer)
     // (the budget above kept the ring's bytes free: it fits unless the estimate was off; then smaller, never an abort)
     // [q4-two-small-r2] small mode, where the budget could not keep the ring's bytes (fewer resident groups fit than the ring
     // takes: VRAM taken during the load): the ring takes only what is free above the margin. It took the margin (keep 0), and
@@ -5780,6 +5795,7 @@ size_t Worker::release_failed_load(bool tp_rank) {
     g_s2.release();
     g_s3.release();
     g_hs.release();
+    g_xr_buf.release();  // [q35-dio-load] (the expert reads' buffer)
     (void)cudaGetLastError();
     wbytes_ = 0;
     return had;
