@@ -7,6 +7,7 @@
 // host budget FLASH_PREFIX_GB: a full archive never makes the next agent of a known kind prefill its system prompt
 // again (27B QE_PREFIX_GB). Built as libqflash.so.
 #include "../env.h"
+#include "../cuda_sched.h"
 #include "../qe_log.h"
 #include "../drv_gate.h"
 #include "../disk_tier.h"
@@ -4419,6 +4420,7 @@ int qe_drv_gate(int on) {
 }
 static int brows_max(int n);  // [scale-m64] (defined with qe_step_batch)
 void* qe_create(const char* model_dir, const char* devices, int max_t, const char* split_s) {
+    qe_cuda_sched_init(devices && *devices ? devices : "0,1,2", "qflash");  // [cuda-sched] before any context exists
     // [qfn2-pf-p1] measurement: the routing trace from the C API (FLASH_RTRACE=<file> FLASH_RTRACE_CAPI=1, written at qe_destroy)
     if (env_str("FLASH_RTRACE") && env_int("FLASH_RTRACE_CAPI", 0)) rtrace_owner() = 1;
     qe_log::install();  // no blocking log write inside a step (issue #32; QE_LOG_ASYNC=0: off)

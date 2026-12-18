@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cuda_profiler_api.h>
 #include "env.h"
+#include "cuda_sched.h"
 #include "engine.h"
 #include "drv_gate.h"
 #include "kernels/watchdog.cuh"
@@ -475,7 +476,7 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
     }
     set_steering(-2, 1.f, -1, -1, -1);
     CUDA_CHECK(cudaSetDevice(workers_[0]->device));
-    for (auto& ev : emit_ev_) CUDA_CHECK(cudaEventCreate(&ev));
+    for (auto& ev : emit_ev_) CUDA_CHECK(cudaEventCreateWithFlags(&ev, qe_cuda_wait_event_flags()));  // (waited on: cuda_sched.h)
     for (auto& ev : tstart_) CUDA_CHECK(cudaEventCreate(&ev));
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     for (auto& w : workers_)
@@ -5069,7 +5070,7 @@ void Engine::step_batch(const int* slots, int n, int* out, int* cnt) {
     if (!batch_host_) {
         CUDA_CHECK(cudaSetDevice(workers_[0]->device));
         CUDA_CHECK(cudaMallocHost(&batch_host_, 2 * kMaxBatch * 64 * 4));
-        for (auto& e : bev_) CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
+        for (auto& e : bev_) CUDA_CHECK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming | qe_cuda_wait_event_flags()));
     }
     // rows per batched step (up to 8 sequences): 24 = 2 MTP drafts each at 8 sequences, +14% tok/s
     // over 16 rows (1 draft) at ctx 0 and +15% at 19K, +28-32% at 6 sequences; 32 rows (3 drafts at
