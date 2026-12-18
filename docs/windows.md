@@ -67,10 +67,10 @@ card. Set it in the installer or later in Settings (the server restarts with the
   and continues where it stopped on its next message. A slot without a conversation lends its memory to the model, so
   a high max costs little speed. On Windows each slot's memory is still set aside when the model loads (Linux can
   skip that on 8 GB cards), so on an 8 GB card a higher max leaves less room for context; "Automatic" picks at most 4 there.
-- Qwen3.8-27B: on Windows each conversation that can run at the same time keeps memory on the graphics card for itself
-  (as in 2.0; on Linux since 2.1 a slot takes that memory only while it is used). On smaller cards that memory would
-  otherwise hold the conversations' context, so fewer conversations leave room for a longer context, and more give more
-  parallel work.
+- Qwen3.8-27B: it is only a max, as on Linux: a slot takes its memory on the graphics card (about 330 MB on one card,
+  164 MB per card on two) from the conversations' context only while a conversation uses it, so a higher max costs no
+  context until those conversations run (one RTX 3090, MTP drafts: 188,416 tokens with 4 conversations allowed, against
+  159,744 when all 4 slots kept their memory from the start).
 
 **Updates.** The panel checks GitHub (new QEngine versions) and Hugging Face (new versions of your downloaded models)
 at start and once a day, and offers a one-click update; your settings and models are kept. The update download is
@@ -88,11 +88,12 @@ told about later previews.
   the speed measured for each setup without P2P, or says that none is measured yet.
 - Speeds on one 8-16 GB card (small-VRAM mode) were measured on an RTX 3090 with its memory limited; real cards of
   that size have less memory bandwidth.
-- Lazy slot memory (2.1: a conversation slot takes graphics memory only while it is used) is Linux only; it needs a
-  CUDA virtual-memory feature that Windows drivers do not offer. On Windows every slot's memory is set aside when the
-  model loads, as in 2.0: Qwen4-35B-A3B on an 8 GB card keeps the 2.0 context (40,960 tokens at 4 conversations; Linux
-  57,344), and Qwen3.8-27B keeps its 2.0 slot memory. The rest of dynamic slots (idle conversations give their slot
-  back, the expert cache gets the memory of unused slots) works on Windows too.
+- Lazy slot memory (2.1: a conversation slot takes graphics memory only while it is used): Qwen3.8-27B has it on
+  Windows too (its slot memory comes from the graphics card's own pool). Qwen4-35B-A3B and Flash-Next do not: theirs
+  needs a CUDA virtual-memory feature (host-memory VMM) that Windows drivers do not offer, so every slot's memory is set
+  aside when the model loads, as in 2.0 (Qwen4-35B-A3B on an 8 GB card keeps the 2.0 context: 40,960 tokens at 4
+  conversations; Linux 57,344). The rest of dynamic slots (idle conversations give their slot back, the expert cache
+  gets the memory of unused slots) works on Windows for every model.
 
 - 2.2: Qwen4-35B-A3B with experts read from disk when host RAM is short, and on two small cards, use the same code on
   Windows, but I have tested both on Linux only so far. The 27B GEMM tuning table is kept in `.cache\qengine` inside

@@ -47,6 +47,8 @@ public:
     // open() if usable(), else the warning on stderr (tag: the log prefix); false when skipped
     bool open_scanned(const std::string& path, const char* tag);
     ~SafeTensors();
+    // unmaps every file and forgets every tensor (their data pointers become invalid); the index can be opened again
+    void close();
     bool has(const std::string& name) const { return tensors_.count(name) != 0; }
     // the tensors whose name starts with `prefix` (copies of their entries)
     std::vector<std::pair<std::string, TensorInfo>> with_prefix(const std::string& prefix) const {

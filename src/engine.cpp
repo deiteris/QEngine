@@ -646,6 +646,12 @@ Engine::Engine(const std::string& model_dir, const std::vector<int>& devices, in
         const size_t mb = (size_t)std::max(0, env_int("QE_GRAPH_RESERVE_MB", 128));
         if (mb) pool_->run([&](int r) { workers_[r]->reserve_graphs(mb << 20); });
     }
+    // [q27-unmap] the model files are not read after the load: the layer weights were staged (layer_stage.h), the
+    // embeddings and the verify head's rows copied into pinned memory, the other tensors uploaded. Their mappings go, so
+    // the pages the load faulted in leave the working set (Windows, 27B: 5.1 GB of model.safetensors and 0.85 GB of the
+    // MTP head file stayed resident; file-backed, so no commit charge, but RAM held by the process until trimmed)
+    st_.close();
+    if (mtp_st_) mtp_st_->close();  // (kept, not reset: has_mtp() reads the pointer to know the head is loaded)
     g_qe_loaded = true;  // (Worker::dalloc: an out-of-memory after this is not a load-time stop)
 }
 
@@ -5683,14 +5689,11 @@ bool Engine::pool_regrow_now(size_t need_tokens) {
 // ---------------------------------------------------------------- [dyn-slots-r5] dynamic slots (lazy slot state)
 // [dyn-slots-r45fix] (review M2) the decision in one place: plan_slots makes it, dfl_init's memory check charges one slot by it
 bool Engine::lazy_slots_want(int nslots) const {
-#ifdef _WIN32
-    const bool win = true;   // (device VMM under WDDM untested for the slot state: as the Qwen4 lazy blocks)
-#else
-    const bool win = false;
-#endif
+    // [win-lazy-slots] Windows too: each slot's state has its own device VMM range (cuMemCreate / cuMemMap work under
+    // WDDM), its memory taken from the KV pool's top; no host-NUMA VMM chunks as the Qwen4 lazy blocks, which Windows lacks
     bool vmm = true;
     for (auto& w : workers_) vmm = vmm && qe_vmm::supported(w->device);
-    return nslots > 1 && vram_adapt_ && vmm && !win && env_int("QE_SLOT_LAZY", 1) != 0 &&
+    return nslots > 1 && vram_adapt_ && vmm && env_int("QE_SLOT_LAZY", 1) != 0 &&
            env_int("QE_DYN_SLOTS", env_int("FLASH_DYN_SLOTS", 1)) != 0;
 }
 size_t Engine::ceiling_for(int nb) const {

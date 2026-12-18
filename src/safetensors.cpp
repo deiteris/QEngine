@@ -299,8 +299,13 @@ size_t LoadDrop::dropped() const {
     return bytes_;
 }
 
-SafeTensors::~SafeTensors() {
+SafeTensors::~SafeTensors() { close(); }
+
+void SafeTensors::close() {
     for (auto& [p, n] : maps_) munmap(p, n);
+    maps_.clear();
+    paths_.clear();
+    tensors_.clear();
 }
 
 const TensorInfo& SafeTensors::get(const std::string& name) const {

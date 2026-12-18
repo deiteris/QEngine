@@ -5,7 +5,8 @@
 // llama.cpp's direct-I/O load (llama-model-loader.cpp load_all_data: pinned staging buffers reused once their uploads
 // are done). The layers never pass through the page cache, so nothing has to be dropped after the load (the former
 // QE_LOAD_DROP of the 27B, which was a no-op on Windows), and each layer is read from the disk once for all cards.
-// The tensors outside the layers (embeddings, lm_head, the final norm, the MTP head) keep their file mapping.
+// The tensors outside the layers (embeddings, lm_head, the final norm, the MTP head) keep their file mapping until the end
+// of the load ([q27-unmap]: Engine::Engine closes the mappings).
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
